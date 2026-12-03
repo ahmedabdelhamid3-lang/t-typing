@@ -167,6 +167,12 @@ async function startScenarioSession(db: SupabaseClient, user: Record<string, any
   const durationSeconds = finiteNumber(body.duration_seconds, "Duration", 60, 300);
   if (![60, 120, 180, 300].includes(durationSeconds)) fail(400, "Timer duration must be 1, 2, 3, or 5 minutes.");
   const now = new Date();
+  await checked(db.from("scenario_sessions").update({
+    status: "expired",
+    outcome: "time expired",
+    anomalous_reason: "Session exceeded server expiry while client was disconnected",
+    updated_at: now.toISOString()
+  }).eq("trainee_id", user.trainee_id).in("status", ["created", "active"]).lt("expires_at", now.toISOString()));
   const expires = new Date(now.getTime() + durationSeconds * 1000);
   const inserted = await checked<any>(db.from("scenario_sessions").insert({
     trainee_id: user.trainee_id,
