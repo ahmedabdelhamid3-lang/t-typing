@@ -780,6 +780,9 @@ Deno.serve(async request => {
     const result = await handleAction(request, body as Record<string, unknown>);
     return response(request, result);
   } catch (error) {
+    if (!(error instanceof ApiError)) {
+      console.error("app-api unexpected failure", error instanceof Error ? error.message : String(error));
+    }
     const status = error instanceof ApiError ? error.status : 500;
     const message = error instanceof ApiError ? error.message : "The request failed. Check Edge Function configuration and database migrations.";
     return response(request, { error: message }, status);
