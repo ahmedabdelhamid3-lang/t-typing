@@ -49,10 +49,13 @@ function fail(status: number, message: string): never {
 }
 
 async function checked<T>(
-  request: PromiseLike<{ data: T; error: { message: string } | null }>
+  request: PromiseLike<{ data: T; error: { message: string; code?: string } | null }>
 ): Promise<T> {
   const { data, error } = await request;
-  if (error) fail(500, "Database operation failed. Confirm the Edge Function migration was applied.");
+  if (error) {
+    console.error("app-api database operation failed", error.code || "unknown", error.message);
+    fail(500, "Database operation failed. Check the Edge Function logs.");
+  }
   return data;
 }
 
