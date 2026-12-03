@@ -56,14 +56,14 @@
     <div id="gateStaff" class="hidden">
       <h3 style="margin-top:0; margin-bottom:6px;">Trainer & Admin Sign In</h3>
       <p style="font-size:13px; color:var(--muted); margin-top:0; margin-bottom:14px;">
-        Enter your Staff Login Code. The initial Admin Code is <code>1001</code>.
+        Enter the Staff Login Code assigned by your administrator.
       </p>
       <label>Staff Login Code *</label>
       <input type="password" id="sCode" placeholder="Enter Staff Code...">
       <button class="btn btn-dark" id="staffBtn" style="width:100%; padding:12px;" onclick="enterAsStaff()">Open Trainer / Admin Portal</button>
     </div>
 
-    <p class="security-note">Deployment note: this static app uses a public browser key. Configure Supabase Row Level Security before storing real trainee IDs or relying on trainer/admin data isolation.</p>
+    <p class="security-note">Sign-in and protected data use the Supabase Edge Function API. Deploy the app-api function and apply the Supabase migration before using this app.</p>
     <div id="gateErr" style="color:#dc2626; margin-top:12px; font-size:13px; font-weight:600;"></div>
   </div>
 
@@ -319,7 +319,6 @@
 </div>
 
 
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="config.js"></script>
   <script src="scenarios.js"></script>
   <script src="app.js"></script>

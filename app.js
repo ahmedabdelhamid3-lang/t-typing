@@ -1,9 +1,11 @@
-/* global supabase, BUILTIN_SCENARIOS, SUPABASE_URL, SUPABASE_ANON_KEY */
-const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+/* global BUILTIN_SCENARIOS, SUPABASE_URL, SUPABASE_ANON_KEY */
 const ROOM_CODE = new URLSearchParams(window.location.search).get("room")?.trim().toUpperCase() || "";
 const KEY_STORAGE = "tlb_gemini_key";
+const SESSION_STORAGE_KEY = "tlb_app_session";
+const API_URL = `${SUPABASE_URL}/functions/v1/app-api`;
 
 let STATE = null;
+let SESSION_TOKEN = sessionStorage.getItem(SESSION_STORAGE_KEY) || "";
 let CUR_CHAT = null;
 let TURN_I = 0;
 let TURN_START = null;
@@ -23,22 +25,70 @@ window.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("sCode").addEventListener("keydown", e => {
     if (e.key === "Enter") enterAsStaff();
   });
+  if (SESSION_TOKEN) {
+    try {
+      launchApp(await apiRequest("bootstrap", {}, SESSION_TOKEN));
+    } catch (error) {
+      clearSession();
+      showGateError(error);
+    }
+  }
 });
+
+async function apiRequest(action, payload = {}, sessionToken = SESSION_TOKEN) {
+  if (!SUPABASE_ANON_KEY || SUPABASE_ANON_KEY === "PASTE_PUBLISHABLE_KEY_HERE") {
+    throw new Error("Add your Supabase publishable key to config.js before signing in.");
+  }
+  let response;
+  try {
+    response = await fetch(API_URL, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+        ...(sessionToken ? { "x-app-session": sessionToken } : {})
+      },
+      body: JSON.stringify({ action, ...payload })
+    });
+  } catch {
+    throw new Error("Cannot reach Supabase. Verify the Project URL in config.js and that the Edge Function is deployed.");
+  }
+  let result;
+  try {
+    result = await response.json();
+  } catch {
+    throw new Error(`Supabase Edge Function returned an invalid response (HTTP ${response.status}).`);
+  }
+  if (!response.ok) {
+    if (response.status === 401 && action === "bootstrap") clearSession();
+    throw new Error(result.error || `Supabase Edge Function failed (HTTP ${response.status}).`);
+  }
+  return result;
+}
+
+function saveSession(token) {
+  SESSION_TOKEN = token;
+  sessionStorage.setItem(SESSION_STORAGE_KEY, token);
+}
+
+function clearSession() {
+  SESSION_TOKEN = "";
+  sessionStorage.removeItem(SESSION_STORAGE_KEY);
+}
 
 async function showRoomBanner() {
   const banner = document.getElementById("roomBanner");
   banner.classList.remove("hidden");
   banner.textContent = `Checking invite room ${ROOM_CODE}…`;
-  const { data, error } = await db.from("batch_rooms")
-    .select("room_code,team_name,department,trainer_name,active")
-    .eq("room_code", ROOM_CODE).maybeSingle();
-  if (error) {
-    banner.textContent = `Could not check room: ${error.message}`;
-    return;
+  try {
+    const data = await apiRequest("room-info", { room_code: ROOM_CODE }, "");
+    banner.textContent = data
+      ? `Invited to ${data.team_name} (${data.department}) — Trainer: ${data.trainer_name}`
+      : `Room ${ROOM_CODE} was not found or is closed.`;
+  } catch (error) {
+    banner.textContent = `Could not check invite room: ${error.message}`;
   }
-  banner.textContent = data && data.active
-    ? `Invited to ${data.team_name} (${data.department}) — Trainer: ${data.trainer_name}`
-    : `Room ${ROOM_CODE} was not found or is closed.`;
 }
 
 function switchGate(mode) {
@@ -61,55 +111,13 @@ async function enterAsTrainee() {
       throw new Error("National ID must be exactly 14 digits.");
     }
     document.getElementById("nationalIdHelp").textContent = "National ID must be exactly 14 digits. It is used only to verify your trainee record.";
-    let { data: trainee, error } = await db.from("trainees")
-      .select("trainee_id,full_name,room_code,team_name,department,trainer_id,trainer_name,target_wpm,active,work_email,joined_at")
-      .eq("national_id", nationalId).maybeSingle();
-    if (error) throw error;
-    if (trainee) document.getElementById("firstTimeFields").classList.add("hidden");
-    if (!trainee) {
-      document.getElementById("firstTimeFields").classList.remove("hidden");
-      if (!roomCode) throw new Error("ID not registered. Use your trainer's invite link or enter a Room Code and Full Name.");
-      if (fullName.length < 3) throw new Error("Enter your full name to register for the first time.");
-      const { data: room, error: roomError } = await db.from("batch_rooms")
-        .select("*").eq("room_code", roomCode).eq("active", true).maybeSingle();
-      if (roomError) throw roomError;
-      if (!room) throw new Error("That room code is invalid or inactive.");
-      const row = {
-        trainee_id: crypto.randomUUID(), national_id: nationalId, full_name: fullName, room_code: room.room_code,
-        team_name: room.team_name, department: room.department, trainer_id: room.trainer_id,
-        trainer_name: room.trainer_name, work_email: "", target_wpm: room.target_wpm || 40, active: true
-      };
-      const { error: insertError } = await db.from("trainees").insert(row);
-      if (insertError) throw insertError;
-      trainee = {
-        trainee_id: row.trainee_id, full_name: row.full_name, room_code: row.room_code,
-        team_name: row.team_name, department: row.department, trainer_id: row.trainer_id,
-        trainer_name: row.trainer_name, work_email: row.work_email, target_wpm: row.target_wpm,
-        active: row.active
-      };
-    }
-    if (!trainee.active) throw new Error("Your trainee profile is inactive. Please contact your trainer.");
+    const result = await apiRequest("trainee-login", {
+      national_id: nationalId, room_code: roomCode, full_name: fullName
+    }, "");
+    saveSession(result.session_token);
     document.getElementById("tNationalId").value = "";
     document.getElementById("firstTimeFields").classList.add("hidden");
-    const bank = await loadScenarioBank(trainee.department);
-    const { data: ownRows, error: resultError } = await db.from("results_log")
-      .select("trainee_id,session_date,created_at,full_name,room_code,team_name,department,trainer_id,scenario_id,wpm,accuracy,score")
-      .eq("trainee_id", trainee.trainee_id).order("created_at", { ascending: false }).limit(500);
-    if (resultError) throw resultError;
-    const ownHistory = ownRows || [];
-    launchApp({
-      mode: "trainee",
-      user: {
-        trainee_id: trainee.trainee_id, name: trainee.full_name, role: "agent",
-        department: trainee.department, room_code: trainee.room_code, team_name: trainee.team_name,
-        trainer_id: trainee.trainer_id, trainer_name: trainee.trainer_name,
-        target_wpm: Number(trainee.target_wpm) || 40
-      },
-      bank,
-      myToday: computeDailyScores(ownHistory, Number(trainee.target_wpm) || 40)
-        .find(item => item.date === todayISO()) || null,
-      myHistory: ownHistory
-    });
+    launchApp(result.state);
   } catch (error) {
     showGateError(error);
   } finally {
@@ -123,14 +131,9 @@ async function enterAsStaff() {
   setBusy(button, true, "Signing in…");
   try {
     if (!code) throw new Error("Enter your Staff Login Code.");
-    let { data: staff, error } = await db.from("staff").select("*").ilike("staff_code", code).maybeSingle();
-    if (error) throw error;
-    if (staff && !staff.active) throw new Error("This staff account is inactive.");
-    if (!staff && ["1001", "adm-1001"].includes(code.toLowerCase())) {
-      staff = { staff_id: "system-admin", name: "System Admin", role: "admin", department: "ALL", staff_code: "1001", active: true };
-    }
-    if (!staff) throw new Error("Invalid Staff Code. Default Admin Code: 1001.");
-    await loadStaffPortal(staff);
+    const result = await apiRequest("staff-login", { staff_code: code }, "");
+    saveSession(result.session_token);
+    launchApp(result.state);
   } catch (error) {
     showGateError(error);
   } finally {
@@ -138,86 +141,15 @@ async function enterAsStaff() {
   }
 }
 
-async function loadScenarioBank(department) {
-  let query = db.from("custom_scenarios").select("*").order("created_at", { ascending: false });
-  if (department) query = query.eq("dept", department);
-  const { data, error } = await query;
-  if (error) throw error;
-  const custom = (data || []).map(row => ({
-    id: row.id, dept: row.dept, channel: row.channel, lang: row.lang, driver: row.driver,
-    partner: row.partner || "", greeting: row.greeting, turns: row.turns
-  }));
-  const builtIn = department
-    ? BUILTIN_SCENARIOS.filter(item => item.dept === department)
-    : BUILTIN_SCENARIOS;
-  return [...builtIn, ...custom];
-}
-
-async function loadStaffPortal(staff) {
-  const isAdmin = staff.role === "admin";
-  let roomQuery = db.from("batch_rooms").select("*").order("created_at", { ascending: false });
-  if (!isAdmin) roomQuery = roomQuery.eq("trainer_id", staff.staff_id);
-  const [roomsResult, staffResult, bank] = await Promise.all([
-    roomQuery,
-    isAdmin ? db.from("staff").select("staff_id,name,role,department,staff_code,active,created_at").order("name") : Promise.resolve({ data: [], error: null }),
-    loadScenarioBank()
-  ]);
-  if (roomsResult.error) throw roomsResult.error;
-  if (staffResult.error) throw staffResult.error;
-  const rooms = roomsResult.data || [];
-  const roomCodes = new Set(rooms.map(room => room.room_code));
-  let trainees = [];
-  let logs = [];
-  if (isAdmin) {
-    const [traineesResult, resultsResult] = await Promise.all([
-      db.from("trainees")
-        .select("trainee_id,full_name,room_code,team_name,department,trainer_id,trainer_name,work_email,target_wpm,active,joined_at")
-        .order("joined_at", { ascending: false }),
-      db.from("results_log")
-        .select("id,trainee_id,session_date,created_at,full_name,room_code,team_name,department,trainer_id,scenario_id,wpm,accuracy,score")
-        .order("created_at", { ascending: false }).limit(2000)
-    ]);
-    if (traineesResult.error) throw traineesResult.error;
-    if (resultsResult.error) throw resultsResult.error;
-    trainees = traineesResult.data || [];
-    logs = resultsResult.data || [];
-  } else {
-    const ownRoomCodes = [...roomCodes];
-    const traineeQuery = ownRoomCodes.length
-      ? db.from("trainees")
-        .select("trainee_id,full_name,room_code,team_name,department,trainer_id,trainer_name,work_email,target_wpm,active,joined_at")
-        .in("room_code", ownRoomCodes).order("joined_at", { ascending: false })
-      : Promise.resolve({ data: [], error: null });
-    const roomResultsQuery = ownRoomCodes.length
-      ? db.from("results_log")
-        .select("id,trainee_id,session_date,created_at,full_name,room_code,team_name,department,trainer_id,scenario_id,wpm,accuracy,score")
-        .in("room_code", ownRoomCodes).order("created_at", { ascending: false }).limit(2000)
-      : Promise.resolve({ data: [], error: null });
-    const trainerResultsQuery = db.from("results_log")
-      .select("id,trainee_id,session_date,created_at,full_name,room_code,team_name,department,trainer_id,scenario_id,wpm,accuracy,score")
-      .eq("trainer_id", staff.staff_id).order("created_at", { ascending: false }).limit(2000);
-    const [traineesResult, roomResults, trainerResults] = await Promise.all([
-      traineeQuery, roomResultsQuery, trainerResultsQuery
-    ]);
-    for (const result of [traineesResult, roomResults, trainerResults]) {
-      if (result.error) throw result.error;
-    }
-    trainees = traineesResult.data || [];
-    logs = [...new Map([...(roomResults.data || []), ...(trainerResults.data || [])]
-      .map(row => [row.id, row])).values()];
-  }
-  const state = {
-    mode: "staff", user: {
-      staff_id: staff.staff_id, name: staff.name, role: staff.role,
-      department: staff.department || "Customer Care", staff_code: staff.staff_code, target_wpm: 40
-    },
-    rooms, trainees, recentLogs: logs, daily: computeDailyScores(logs, 40, rooms),
-    staff: staffResult.data || [], bank
-  };
-  launchApp(state);
+async function loadStaffPortal() {
+  launchApp(await apiRequest("bootstrap"));
 }
 
 function launchApp(payload) {
+  const builtIns = payload.mode === "trainee"
+    ? BUILTIN_SCENARIOS.filter(item => item.dept === payload.user.department)
+    : BUILTIN_SCENARIOS;
+  payload.bank = [...builtIns, ...(payload.bank || [])];
   STATE = payload;
   document.getElementById("gateCard").classList.add("hidden");
   document.getElementById("appArea").classList.remove("hidden");
@@ -241,6 +173,7 @@ function launchApp(payload) {
 }
 
 function signOut() {
+  clearSession();
   STATE = null;
   location.reload();
 }
@@ -382,25 +315,17 @@ async function finishWholeChat() {
   prompt.textContent = `Chat completed — Avg ${averageWpm} WPM | Accuracy ${averageAccuracy}% | Score ${score}. Saving…`;
   const user = STATE.user;
   const row = {
-    session_date: todayISO(), trainee_id: STATE.mode === "trainee" ? user.trainee_id : null,
-    full_name: user.name, room_code: user.room_code || "STAFF_DEMO",
-    team_name: user.team_name || "Trainer Demo", department: CUR_CHAT.dept,
-    trainer_id: user.trainer_id || (STATE.mode === "staff" && user.staff_id !== "system-admin" ? user.staff_id : null),
-    scenario_id: CUR_CHAT.id, wpm: averageWpm, accuracy: averageAccuracy, score
+    scenario_id: CUR_CHAT.id, department: CUR_CHAT.dept,
+    wpm: averageWpm, accuracy: averageAccuracy
   };
   try {
-    const { error } = await db.from("results_log").insert(row);
-    if (error) throw error;
-    document.getElementById("myDailyScore").textContent = score;
+    const saved = await apiRequest("save-result", row);
+    document.getElementById("myDailyScore").textContent = saved.daily_score ?? score;
     prompt.textContent += " Saved.";
     if (STATE.mode === "staff") {
-      await loadStaffPortal({ ...user, staff_code: document.getElementById("sCode").value });
+      await loadStaffPortal();
     } else {
-      const { data: ownRows, error: historyError } = await db.from("results_log")
-        .select("trainee_id,session_date,created_at,full_name,room_code,team_name,department,trainer_id,scenario_id,wpm,accuracy,score")
-        .eq("trainee_id", user.trainee_id).order("created_at", { ascending: false }).limit(500);
-      if (historyError) throw historyError;
-      STATE.myHistory = ownRows || [];
+      STATE.myHistory = saved.history || [];
       renderMyHistory(STATE.myHistory);
     }
   } catch (error) {
@@ -524,19 +449,8 @@ async function editRoomSettings(roomCode) {
   }
   if (!updates.team_name) return showError("Team / batch name is required.");
   try {
-    let update = db.from("batch_rooms").update(updates).eq("room_code", roomCode);
-    if (STATE.user.role === "trainer") update = update.eq("trainer_id", STATE.user.staff_id);
-    const { error } = await update;
-    if (error) throw error;
-    const traineeUpdates = { team_name: updates.team_name, target_wpm: updates.target_wpm };
-    if (STATE.user.role === "admin") Object.assign(traineeUpdates, {
-      department: updates.department, trainer_id: updates.trainer_id, trainer_name: updates.trainer_name
-    });
-    let updateTrainees = db.from("trainees").update(traineeUpdates).eq("room_code", roomCode);
-    if (STATE.user.role === "trainer") updateTrainees = updateTrainees.eq("trainer_id", STATE.user.staff_id);
-    const { error: traineeError } = await updateTrainees;
-    if (traineeError) throw traineeError;
-    await loadStaffPortal({ ...STATE.user, staff_code: document.getElementById("sCode").value });
+    await apiRequest("update-room", { room_code: roomCode, ...updates });
+    await loadStaffPortal();
   } catch (error) {
     showError(error);
   }
@@ -560,18 +474,14 @@ async function createRoom() {
       room_code: codeInput || `RM-${Math.floor(1000 + Math.random() * 9000)}`,
       team_name: teamName,
       department: document.getElementById("rmDept").value,
-      trainer_id: STATE.user.role === "admin" ? document.getElementById("rmTrainer").value : STATE.user.staff_id,
-      trainer_name: STATE.user.role === "admin"
-        ? (STATE.staff.find(item => item.staff_id === document.getElementById("rmTrainer").value)?.name || STATE.user.name)
-        : STATE.user.name,
+      trainer_id: STATE.user.role === "admin" ? document.getElementById("rmTrainer").value : undefined,
       target_wpm: Number(document.getElementById("rmWpm").value) || 40,
       active: true
     };
-    const { error } = await db.from("batch_rooms").insert(room);
-    if (error) throw error;
+    await apiRequest("create-room", room);
     document.getElementById("rmName").value = "";
     document.getElementById("rmCode").value = "";
-    await loadStaffPortal({ ...STATE.user, staff_code: document.getElementById("sCode").value });
+    await loadStaffPortal();
   } catch (error) {
     showError(error);
   }
@@ -610,20 +520,13 @@ function renderTraineesTable() {
 }
 
 async function promptEmail(trainee) {
-  const ownRoom = STATE.rooms.find(room => room.room_code === trainee.room_code);
-  if (STATE.user.role !== "admin" &&
-      (!ownRoom || ownRoom.trainer_id !== STATE.user.staff_id || trainee.trainer_id !== STATE.user.staff_id)) {
-    return showError("You can only update work emails for trainees in your own rooms.");
-  }
   const email = prompt("Enter trainee work email:");
   if (email === null) return;
   try {
-    let update = db.from("trainees").update({ work_email: email.trim().toLowerCase() })
-      .eq("trainee_id", trainee.trainee_id).eq("room_code", trainee.room_code);
-    if (STATE.user.role === "trainer") update = update.eq("trainer_id", STATE.user.staff_id);
-    const { error } = await update;
-    if (error) throw error;
-    await loadStaffPortal({ ...STATE.user, staff_code: document.getElementById("sCode").value });
+    await apiRequest("update-trainee-email", {
+      trainee_id: trainee.trainee_id, work_email: email.trim().toLowerCase()
+    });
+    await loadStaffPortal();
   } catch (error) {
     showError(error);
   }
@@ -720,21 +623,11 @@ async function saveStaff() {
       active: true
     };
     if (!payload.name || !payload.staff_code) throw new Error("Trainer name and staff code are required.");
-    const { data: staffCodes, error: duplicateError } = await db.from("staff").select("staff_id,staff_code");
-    if (duplicateError) throw duplicateError;
-    if ((staffCodes || []).some(item =>
-      item.staff_code.toLowerCase() === payload.staff_code.toLowerCase() && item.staff_id !== staffId
-    )) throw new Error("That staff code is already assigned.");
-    if (!staffId) payload.staff_id = `STF_${Date.now()}`;
-    const request = staffId
-      ? db.from("staff").update(payload).eq("staff_id", staffId)
-      : db.from("staff").insert(payload);
-    const { error } = await request;
-    if (error) throw error;
+    await apiRequest("save-staff", { staff_id: staffId || undefined, ...payload });
     document.getElementById("stId").value = "";
     document.getElementById("stName").value = "";
     document.getElementById("stCode").value = "";
-    await loadStaffPortal({ ...STATE.user, staff_code: document.getElementById("sCode").value });
+    await loadStaffPortal();
   } catch (error) {
     showError(error);
   }
@@ -824,14 +717,8 @@ function validateScenario(scenario) {
 }
 
 async function saveCustomScenario(scenario) {
-  const row = { ...scenario, id: `CUSTOM_${Date.now()}` };
-  const { error } = await db.from("custom_scenarios").insert(row);
-  if (error) throw error;
-  const [allBank, departmentBank] = await Promise.all([
-    loadScenarioBank(), STATE.mode === "trainee" ? loadScenarioBank(STATE.user.department) : Promise.resolve([])
-  ]);
-  STATE.bank = STATE.mode === "trainee" ? departmentBank : allBank;
-  renderScenarioBank();
+  await apiRequest("save-scenario", scenario);
+  await loadStaffPortal();
 }
 
 function departmentBadge(department) {
