@@ -46,7 +46,8 @@
       </div>
 
       <label>14-Digit National ID *</label>
-      <input type="text" id="tNationalId" maxlength="14" inputmode="numeric" autocomplete="off" placeholder="e.g. 29905150101234">
+      <input type="password" id="tNationalId" maxlength="14" inputmode="numeric" pattern="[0-9]{14}" autocomplete="off" placeholder="Enter 14 digits" aria-describedby="nationalIdHelp">
+      <small id="nationalIdHelp" class="field-help">National ID must be exactly 14 digits. It is used only to verify your trainee record.</small>
 
       <button class="btn" id="traineeBtn" style="width:100%; padding:12px;" onclick="enterAsTrainee()">Start Typing Session</button>
     </div>
@@ -105,6 +106,16 @@
           <button class="btn" onclick="submitTurnLocal()">Send Reply (Enter)</button>
         </div>
       </div>
+
+      <div id="traineeHistoryCard" class="card hidden">
+        <h3 style="margin-top:0;">My Completed Chats</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Date</th><th>Room</th><th>Scenario</th><th>WPM</th><th>Accuracy</th><th>Score</th></tr></thead>
+            <tbody id="tblMyHistory"></tbody>
+          </table>
+        </div>
+      </div>
     </div>
 
     <!-- TAB 2: BATCH ROOMS & INVITE LINKS -->
@@ -157,7 +168,7 @@
 
       <div class="card">
         <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-          <h3 style="margin:0;">Registered Trainees (By National ID)</h3>
+          <h3 style="margin:0;">Registered Trainees</h3>
           <select id="trRoomFilter" style="width:200px; margin:0;" onchange="renderTraineesTable()">
             <option value="ALL">All Rooms</option>
           </select>
@@ -165,7 +176,7 @@
         <table>
           <thead>
             <tr>
-              <th>Full Name</th><th>National ID (14 Digits)</th><th>Room / Batch</th>
+              <th>Full Name</th><th>Room / Batch</th>
               <th>Department</th><th>Work Email (Optional Later)</th><th>Joined</th>
             </tr>
           </thead>
@@ -202,7 +213,7 @@
           <thead>
             <tr>
               <th>Date</th><th>Team / Batch</th><th>Department</th><th>Trainee Name</th>
-              <th>National ID</th><th>Chats</th><th>Avg WPM</th><th>Accuracy</th><th>Daily Score</th>
+              <th>Chats</th><th>Avg WPM</th><th>Accuracy</th><th>Daily Score</th>
             </tr>
           </thead>
           <tbody id="tblDaily"></tbody>

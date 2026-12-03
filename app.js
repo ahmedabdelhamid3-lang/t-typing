@@ -10,9 +10,6 @@ let TURN_START = null;
 let TURN_STATS = [];
 
 window.addEventListener("DOMContentLoaded", async () => {
-  const savedId = localStorage.getItem("tlb_trainee_nid") || "";
-  document.getElementById("tNationalId").value = savedId;
-  document.getElementById("firstTimeFields").classList.toggle("hidden", Boolean(savedId));
   document.getElementById("tRoomCode").value = ROOM_CODE;
   document.getElementById("tRoomCode").readOnly = Boolean(ROOM_CODE);
   if (ROOM_CODE) await showRoomBanner();
@@ -59,8 +56,14 @@ async function enterAsTrainee() {
   const fullName = document.getElementById("tFullName").value.trim();
   setBusy(button, true, "Verifying…");
   try {
-    if (!/^\d{14}$/.test(nationalId)) throw new Error("National ID must be exactly 14 digits.");
-    let { data: trainee, error } = await db.from("trainees").select("*").eq("national_id", nationalId).maybeSingle();
+    if (!/^\d{14}$/.test(nationalId)) {
+      document.getElementById("nationalIdHelp").textContent = "Invalid National ID: enter exactly 14 digits.";
+      throw new Error("National ID must be exactly 14 digits.");
+    }
+    document.getElementById("nationalIdHelp").textContent = "National ID must be exactly 14 digits. It is used only to verify your trainee record.";
+    let { data: trainee, error } = await db.from("trainees")
+      .select("trainee_id,full_name,room_code,team_name,department,trainer_id,trainer_name,target_wpm,active,work_email,joined_at")
+      .eq("national_id", nationalId).maybeSingle();
     if (error) throw error;
     if (trainee) document.getElementById("firstTimeFields").classList.add("hidden");
     if (!trainee) {
@@ -72,30 +75,40 @@ async function enterAsTrainee() {
       if (roomError) throw roomError;
       if (!room) throw new Error("That room code is invalid or inactive.");
       const row = {
-        national_id: nationalId, full_name: fullName, room_code: room.room_code,
+        trainee_id: crypto.randomUUID(), national_id: nationalId, full_name: fullName, room_code: room.room_code,
         team_name: room.team_name, department: room.department, trainer_id: room.trainer_id,
         trainer_name: room.trainer_name, work_email: "", target_wpm: room.target_wpm || 40, active: true
       };
-      const inserted = await db.from("trainees").insert(row).select("*").single();
-      if (inserted.error) throw inserted.error;
-      trainee = inserted.data;
+      const { error: insertError } = await db.from("trainees").insert(row);
+      if (insertError) throw insertError;
+      trainee = {
+        trainee_id: row.trainee_id, full_name: row.full_name, room_code: row.room_code,
+        team_name: row.team_name, department: row.department, trainer_id: row.trainer_id,
+        trainer_name: row.trainer_name, work_email: row.work_email, target_wpm: row.target_wpm,
+        active: row.active
+      };
     }
     if (!trainee.active) throw new Error("Your trainee profile is inactive. Please contact your trainer.");
-    localStorage.setItem("tlb_trainee_nid", nationalId);
+    document.getElementById("tNationalId").value = "";
+    document.getElementById("firstTimeFields").classList.add("hidden");
     const bank = await loadScenarioBank(trainee.department);
-    const { data: todayRows, error: resultError } = await db.from("results_log")
-      .select("*").eq("national_id", nationalId).eq("session_date", todayISO());
+    const { data: ownRows, error: resultError } = await db.from("results_log")
+      .select("trainee_id,session_date,created_at,full_name,room_code,team_name,department,trainer_id,scenario_id,wpm,accuracy,score")
+      .eq("trainee_id", trainee.trainee_id).order("created_at", { ascending: false }).limit(500);
     if (resultError) throw resultError;
+    const ownHistory = ownRows || [];
     launchApp({
       mode: "trainee",
       user: {
-        national_id: nationalId, name: trainee.full_name, role: "agent",
+        trainee_id: trainee.trainee_id, name: trainee.full_name, role: "agent",
         department: trainee.department, room_code: trainee.room_code, team_name: trainee.team_name,
         trainer_id: trainee.trainer_id, trainer_name: trainee.trainer_name,
         target_wpm: Number(trainee.target_wpm) || 40
       },
       bank,
-      myToday: computeDailyScores(todayRows || [], Number(trainee.target_wpm) || 40)[0] || null
+      myToday: computeDailyScores(ownHistory, Number(trainee.target_wpm) || 40)
+        .find(item => item.date === todayISO()) || null,
+      myHistory: ownHistory
     });
   } catch (error) {
     showGateError(error);
@@ -126,38 +139,73 @@ async function enterAsStaff() {
 }
 
 async function loadScenarioBank(department) {
-  const { data, error } = await db.from("custom_scenarios").select("*").order("created_at", { ascending: false });
+  let query = db.from("custom_scenarios").select("*").order("created_at", { ascending: false });
+  if (department) query = query.eq("dept", department);
+  const { data, error } = await query;
   if (error) throw error;
   const custom = (data || []).map(row => ({
     id: row.id, dept: row.dept, channel: row.channel, lang: row.lang, driver: row.driver,
     partner: row.partner || "", greeting: row.greeting, turns: row.turns
   }));
-  const all = [...BUILTIN_SCENARIOS, ...custom];
-  return department ? all.filter(item => item.dept === department) : all;
+  const builtIn = department
+    ? BUILTIN_SCENARIOS.filter(item => item.dept === department)
+    : BUILTIN_SCENARIOS;
+  return [...builtIn, ...custom];
 }
 
 async function loadStaffPortal(staff) {
   const isAdmin = staff.role === "admin";
   let roomQuery = db.from("batch_rooms").select("*").order("created_at", { ascending: false });
   if (!isAdmin) roomQuery = roomQuery.eq("trainer_id", staff.staff_id);
-  const [roomsResult, traineesResult, resultsResult, staffResult, bank] = await Promise.all([
+  const [roomsResult, staffResult, bank] = await Promise.all([
     roomQuery,
-    isAdmin
-      ? db.from("trainees").select("*").order("joined_at", { ascending: false })
-      : db.from("trainees").select("*").eq("trainer_id", staff.staff_id).order("joined_at", { ascending: false }),
-    isAdmin
-      ? db.from("results_log").select("*").order("created_at", { ascending: false }).limit(2000)
-      : db.from("results_log").select("*").eq("trainer_id", staff.staff_id).order("created_at", { ascending: false }).limit(2000),
-    isAdmin ? db.from("staff").select("*").order("name") : Promise.resolve({ data: [], error: null }),
+    isAdmin ? db.from("staff").select("staff_id,name,role,department,staff_code,active,created_at").order("name") : Promise.resolve({ data: [], error: null }),
     loadScenarioBank()
   ]);
-  for (const result of [roomsResult, traineesResult, resultsResult, staffResult]) {
-    if (result.error) throw result.error;
-  }
+  if (roomsResult.error) throw roomsResult.error;
+  if (staffResult.error) throw staffResult.error;
   const rooms = roomsResult.data || [];
   const roomCodes = new Set(rooms.map(room => room.room_code));
-  const trainees = (traineesResult.data || []).filter(t => isAdmin || roomCodes.has(t.room_code));
-  const logs = (resultsResult.data || []).filter(row => isAdmin || roomCodes.has(row.room_code));
+  let trainees = [];
+  let logs = [];
+  if (isAdmin) {
+    const [traineesResult, resultsResult] = await Promise.all([
+      db.from("trainees")
+        .select("trainee_id,full_name,room_code,team_name,department,trainer_id,trainer_name,work_email,target_wpm,active,joined_at")
+        .order("joined_at", { ascending: false }),
+      db.from("results_log")
+        .select("id,trainee_id,session_date,created_at,full_name,room_code,team_name,department,trainer_id,scenario_id,wpm,accuracy,score")
+        .order("created_at", { ascending: false }).limit(2000)
+    ]);
+    if (traineesResult.error) throw traineesResult.error;
+    if (resultsResult.error) throw resultsResult.error;
+    trainees = traineesResult.data || [];
+    logs = resultsResult.data || [];
+  } else {
+    const ownRoomCodes = [...roomCodes];
+    const traineeQuery = ownRoomCodes.length
+      ? db.from("trainees")
+        .select("trainee_id,full_name,room_code,team_name,department,trainer_id,trainer_name,work_email,target_wpm,active,joined_at")
+        .in("room_code", ownRoomCodes).order("joined_at", { ascending: false })
+      : Promise.resolve({ data: [], error: null });
+    const roomResultsQuery = ownRoomCodes.length
+      ? db.from("results_log")
+        .select("id,trainee_id,session_date,created_at,full_name,room_code,team_name,department,trainer_id,scenario_id,wpm,accuracy,score")
+        .in("room_code", ownRoomCodes).order("created_at", { ascending: false }).limit(2000)
+      : Promise.resolve({ data: [], error: null });
+    const trainerResultsQuery = db.from("results_log")
+      .select("id,trainee_id,session_date,created_at,full_name,room_code,team_name,department,trainer_id,scenario_id,wpm,accuracy,score")
+      .eq("trainer_id", staff.staff_id).order("created_at", { ascending: false }).limit(2000);
+    const [traineesResult, roomResults, trainerResults] = await Promise.all([
+      traineeQuery, roomResultsQuery, trainerResultsQuery
+    ]);
+    for (const result of [traineesResult, roomResults, trainerResults]) {
+      if (result.error) throw result.error;
+    }
+    trainees = traineesResult.data || [];
+    logs = [...new Map([...(roomResults.data || []), ...(trainerResults.data || [])]
+      .map(row => [row.id, row])).values()];
+  }
   const state = {
     mode: "staff", user: {
       staff_id: staff.staff_id, name: staff.name, role: staff.role,
@@ -175,13 +223,16 @@ function launchApp(payload) {
   document.getElementById("appArea").classList.remove("hidden");
   document.getElementById("topUser").classList.remove("hidden");
   document.getElementById("whoAmI").textContent = payload.mode === "trainee"
-    ? `${payload.user.name} | ID: ${payload.user.national_id} | Batch: ${payload.user.team_name}`
+    ? `${payload.user.name} | Batch: ${payload.user.team_name}`
     : `${payload.user.name} (${payload.user.role.toUpperCase()} | ${payload.user.department})`;
   if (payload.mode === "trainee") {
     document.getElementById("myDailyScore").textContent = payload.myToday?.daily_score ?? "-";
+    document.getElementById("traineeHistoryCard").classList.remove("hidden");
+    renderMyHistory(payload.myHistory || []);
     document.getElementById("simDeptFilter").value = payload.user.department;
     document.getElementById("simDeptFilter").disabled = true;
   } else {
+    document.getElementById("traineeHistoryCard").classList.add("hidden");
     document.getElementById("simDeptFilter").disabled = false;
   }
   setupTabs();
@@ -190,7 +241,7 @@ function launchApp(payload) {
 }
 
 function signOut() {
-  localStorage.removeItem("tlb_trainee_nid");
+  STATE = null;
   location.reload();
 }
 
@@ -331,7 +382,7 @@ async function finishWholeChat() {
   prompt.textContent = `Chat completed — Avg ${averageWpm} WPM | Accuracy ${averageAccuracy}% | Score ${score}. Saving…`;
   const user = STATE.user;
   const row = {
-    session_date: todayISO(), national_id: user.national_id || user.staff_id,
+    session_date: todayISO(), trainee_id: STATE.mode === "trainee" ? user.trainee_id : null,
     full_name: user.name, room_code: user.room_code || "STAFF_DEMO",
     team_name: user.team_name || "Trainer Demo", department: CUR_CHAT.dept,
     trainer_id: user.trainer_id || (STATE.mode === "staff" && user.staff_id !== "system-admin" ? user.staff_id : null),
@@ -342,7 +393,16 @@ async function finishWholeChat() {
     if (error) throw error;
     document.getElementById("myDailyScore").textContent = score;
     prompt.textContent += " Saved.";
-    if (STATE.mode === "staff") await loadStaffPortal({ ...user, staff_code: document.getElementById("sCode").value });
+    if (STATE.mode === "staff") {
+      await loadStaffPortal({ ...user, staff_code: document.getElementById("sCode").value });
+    } else {
+      const { data: ownRows, error: historyError } = await db.from("results_log")
+        .select("trainee_id,session_date,created_at,full_name,room_code,team_name,department,trainer_id,scenario_id,wpm,accuracy,score")
+        .eq("trainee_id", user.trainee_id).order("created_at", { ascending: false }).limit(500);
+      if (historyError) throw historyError;
+      STATE.myHistory = ownRows || [];
+      renderMyHistory(STATE.myHistory);
+    }
   } catch (error) {
     prompt.textContent = `Chat completed, but saving failed: ${error.message}`;
   }
@@ -364,9 +424,9 @@ function dailyScore(avgWpm, avgAcc, targetWpm) {
 function computeDailyScores(rows, defaultTargetWpm = 40, rooms = STATE?.rooms || []) {
   const groups = new Map();
   for (const row of rows) {
-    const key = `${row.session_date}|${row.national_id}`;
+    const key = `${row.session_date}|${row.trainee_id || `${row.room_code}|${row.full_name}`}`;
     if (!groups.has(key)) groups.set(key, {
-      date: row.session_date, national_id: row.national_id, name: row.full_name,
+      date: row.session_date, trainee_id: row.trainee_id, name: row.full_name,
       room_code: row.room_code, team_name: row.team_name, department: row.department,
       chats: 0, wpm: 0, accuracy: 0
     });
@@ -406,17 +466,80 @@ function refreshStaffViews() {
 }
 
 function renderRoomsTable() {
-  const rows = STATE.rooms.map(room => {
+  const body = document.getElementById("tblRooms");
+  body.replaceChildren();
+  for (const room of STATE.rooms) {
     const count = STATE.trainees.filter(trainee => trainee.room_code === room.room_code).length;
     const invite = new URL(window.location.href);
     invite.search = "";
     invite.searchParams.set("room", room.room_code);
-    return `<tr><td><span class="code-pill">${escapeHtml(room.room_code)}</span></td>
+    const row = document.createElement("tr");
+    row.innerHTML = `<td><span class="code-pill">${escapeHtml(room.room_code)}</span></td>
       <td><b>${escapeHtml(room.team_name)}</b></td><td>${departmentBadge(room.department)}</td>
-      <td>${escapeHtml(room.trainer_name)}</td><td>${count} Trainees</td>
-      <td><button class="btn btn-sm" onclick="copyInvite('${escapeHtml(invite.href)}')">Copy Invite Link</button></td></tr>`;
-  }).join("");
-  document.getElementById("tblRooms").innerHTML = rows || '<tr><td colspan="6">No batch rooms created yet.</td></tr>';
+      <td>${escapeHtml(room.trainer_name)}</td><td>${count} Trainees</td><td></td>`;
+    const actions = row.cells[5];
+    const copyButton = document.createElement("button");
+    copyButton.className = "btn btn-sm";
+    copyButton.textContent = "Copy Invite Link";
+    copyButton.addEventListener("click", () => copyInvite(invite.href));
+    actions.append(copyButton, document.createTextNode(" "));
+    const editButton = document.createElement("button");
+    editButton.className = "btn btn-outline btn-sm";
+    editButton.textContent = "Edit";
+    editButton.addEventListener("click", () => editRoomSettings(room.room_code));
+    actions.append(editButton);
+    body.append(row);
+  }
+  if (!STATE.rooms.length) body.innerHTML = '<tr><td colspan="6">No batch rooms created yet.</td></tr>';
+}
+
+async function editRoomSettings(roomCode) {
+  const room = STATE.rooms.find(item => item.room_code === roomCode);
+  if (!room) return;
+  if (STATE.user.role !== "admin" && room.trainer_id !== STATE.user.staff_id) {
+    return showError("You can only edit your own rooms.");
+  }
+  const teamName = prompt("Team / batch name:", room.team_name);
+  if (teamName === null) return;
+  const targetWpm = prompt("Target WPM:", String(room.target_wpm || 40));
+  if (targetWpm === null) return;
+  const updates = {
+    team_name: teamName.trim(),
+    target_wpm: Number(targetWpm) || 40
+  };
+  if (STATE.user.role === "admin") {
+    const department = prompt("Department (Customer Care or Universal):", room.department);
+    if (department === null) return;
+    if (!["Customer Care", "Universal"].includes(department)) return showError("Choose a valid department.");
+    updates.department = department;
+    const trainerId = prompt(
+      `Assign trainer staff ID (${STATE.staff.filter(item => item.role === "trainer").map(item => item.staff_id).join(", ")}):`,
+      room.trainer_id || ""
+    );
+    if (trainerId === null) return;
+    const trainer = STATE.staff.find(item => item.staff_id === trainerId && item.role === "trainer");
+    if (!trainer) return showError("Select an existing trainer staff ID.");
+    updates.trainer_id = trainer.staff_id;
+    updates.trainer_name = trainer.name;
+  }
+  if (!updates.team_name) return showError("Team / batch name is required.");
+  try {
+    let update = db.from("batch_rooms").update(updates).eq("room_code", roomCode);
+    if (STATE.user.role === "trainer") update = update.eq("trainer_id", STATE.user.staff_id);
+    const { error } = await update;
+    if (error) throw error;
+    const traineeUpdates = { team_name: updates.team_name, target_wpm: updates.target_wpm };
+    if (STATE.user.role === "admin") Object.assign(traineeUpdates, {
+      department: updates.department, trainer_id: updates.trainer_id, trainer_name: updates.trainer_name
+    });
+    let updateTrainees = db.from("trainees").update(traineeUpdates).eq("room_code", roomCode);
+    if (STATE.user.role === "trainer") updateTrainees = updateTrainees.eq("trainer_id", STATE.user.staff_id);
+    const { error: traineeError } = await updateTrainees;
+    if (traineeError) throw traineeError;
+    await loadStaffPortal({ ...STATE.user, staff_code: document.getElementById("sCode").value });
+  } catch (error) {
+    showError(error);
+  }
 }
 
 async function copyInvite(url) {
@@ -457,19 +580,48 @@ async function createRoom() {
 function renderTraineesTable() {
   const roomCode = document.getElementById("trRoomFilter").value;
   const trainees = STATE.trainees.filter(item => roomCode === "ALL" || item.room_code === roomCode);
-  document.getElementById("tblTrainees").innerHTML = trainees.map(item => `<tr>
-    <td><b>${escapeHtml(item.full_name)}</b></td><td><code>${escapeHtml(item.national_id)}</code></td>
-    <td>${escapeHtml(item.team_name)} (${escapeHtml(item.room_code)})</td><td>${departmentBadge(item.department)}</td>
-    <td>${item.work_email ? escapeHtml(item.work_email) : `<button class="btn btn-outline btn-sm" onclick="promptEmail('${escapeHtml(item.national_id)}')">+ Link Work Email</button>`}</td>
-    <td>${escapeHtml(item.joined_at || "")}</td></tr>`).join("") ||
-    '<tr><td colspan="6">No trainees have joined these rooms yet.</td></tr>';
+  const body = document.getElementById("tblTrainees");
+  body.replaceChildren();
+  for (const trainee of trainees) {
+    const row = document.createElement("tr");
+    const values = [
+      `<b>${escapeHtml(trainee.full_name)}</b>`,
+      `${escapeHtml(trainee.team_name)} (${escapeHtml(trainee.room_code)})`,
+      departmentBadge(trainee.department),
+      trainee.work_email ? escapeHtml(trainee.work_email) : "",
+      escapeHtml(trainee.joined_at || "")
+    ];
+    for (const value of values) {
+      const cell = document.createElement("td");
+      cell.innerHTML = value;
+      row.append(cell);
+    }
+    if (!trainee.work_email) {
+      const emailCell = row.cells[3];
+      const button = document.createElement("button");
+      button.className = "btn btn-outline btn-sm";
+      button.textContent = "+ Link Work Email";
+      button.addEventListener("click", () => promptEmail(trainee));
+      emailCell.replaceChildren(button);
+    }
+    body.append(row);
+  }
+  if (!trainees.length) body.innerHTML = '<tr><td colspan="5">No trainees have joined these rooms yet.</td></tr>';
 }
 
-async function promptEmail(nationalId) {
+async function promptEmail(trainee) {
+  const ownRoom = STATE.rooms.find(room => room.room_code === trainee.room_code);
+  if (STATE.user.role !== "admin" &&
+      (!ownRoom || ownRoom.trainer_id !== STATE.user.staff_id || trainee.trainer_id !== STATE.user.staff_id)) {
+    return showError("You can only update work emails for trainees in your own rooms.");
+  }
   const email = prompt("Enter trainee work email:");
   if (email === null) return;
   try {
-    const { error } = await db.from("trainees").update({ work_email: email.trim().toLowerCase() }).eq("national_id", nationalId);
+    let update = db.from("trainees").update({ work_email: email.trim().toLowerCase() })
+      .eq("trainee_id", trainee.trainee_id).eq("room_code", trainee.room_code);
+    if (STATE.user.role === "trainer") update = update.eq("trainer_id", STATE.user.staff_id);
+    const { error } = await update;
     if (error) throw error;
     await loadStaffPortal({ ...STATE.user, staff_code: document.getElementById("sCode").value });
   } catch (error) {
@@ -489,7 +641,7 @@ function renderScoresTables() {
     (roomCode === "ALL" || item.room_code === roomCode) &&
     (department === "ALL" || item.department === department)
   );
-  document.getElementById("kpiTrainees").textContent = new Set(daily.map(item => item.national_id)).size;
+  document.getElementById("kpiTrainees").textContent = new Set(daily.map(item => `${item.room_code}|${item.name}`)).size;
   document.getElementById("kpiChats").textContent = daily.reduce((sum, item) => sum + item.chats, 0);
   document.getElementById("kpiWpm").textContent = daily.length
     ? (daily.reduce((sum, item) => sum + Number(item.avg_wpm), 0) / daily.length).toFixed(1) : "0.0";
@@ -497,9 +649,9 @@ function renderScoresTables() {
     ? `${(daily.reduce((sum, item) => sum + Number(item.avg_acc), 0) / daily.length).toFixed(1)}%` : "0.0%";
   document.getElementById("tblDaily").innerHTML = daily.map(item => `<tr>
     <td>${escapeHtml(item.date)}</td><td>${escapeHtml(item.team_name)}</td><td>${departmentBadge(item.department)}</td>
-    <td><b>${escapeHtml(item.name)}</b></td><td><code>${escapeHtml(item.national_id)}</code></td>
-    <td>${item.chats}</td><td>${item.avg_wpm}</td><td>${item.avg_acc}%</td><td><b>${item.daily_score}</b></td></tr>`).join("") ||
-    '<tr><td colspan="9">No typing scores logged yet.</td></tr>';
+    <td><b>${escapeHtml(item.name)}</b></td><td>${item.chats}</td><td>${item.avg_wpm}</td>
+    <td>${item.avg_acc}%</td><td><b>${item.daily_score}</b></td></tr>`).join("") ||
+    '<tr><td colspan="8">No typing scores logged yet.</td></tr>';
   document.getElementById("tblRecent").innerHTML = recent.map(item => `<tr>
     <td>${escapeHtml(item.created_at || "")}</td><td>${escapeHtml(item.team_name)}</td>
     <td>${escapeHtml(item.full_name)}</td><td><code>${escapeHtml(item.scenario_id)}</code></td>
@@ -507,8 +659,21 @@ function renderScoresTables() {
     '<tr><td colspan="7">No recent activity.</td></tr>';
 }
 
+function renderMyHistory(rows) {
+  const body = document.getElementById("tblMyHistory");
+  if (!body) return;
+  body.innerHTML = rows.map(row => `<tr>
+    <td>${escapeHtml(row.session_date || "")}</td>
+    <td>${escapeHtml(row.room_code || "")}</td>
+    <td><code>${escapeHtml(row.scenario_id || "")}</code></td>
+    <td>${Number(row.wpm || 0).toFixed(1)}</td>
+    <td>${Number(row.accuracy || 0).toFixed(1)}%</td>
+    <td><b>${Number(row.score || 0).toFixed(1)}</b></td>
+  </tr>`).join("") || '<tr><td colspan="6">No completed chats yet.</td></tr>';
+}
+
 function exportScoresCsv() {
-  const headers = ["Date", "Team", "Department", "Trainee", "National ID", "Completed Chats", "Avg WPM", "Avg Accuracy", "Daily Score"];
+  const headers = ["Date", "Team", "Department", "Trainee", "Completed Chats", "Avg WPM", "Avg Accuracy", "Daily Score"];
   const data = [...document.querySelectorAll("#tblDaily tr")]
     .filter(row => row.cells.length === headers.length)
     .map(row => [...row.cells].map(cell => cell.textContent.trim()));

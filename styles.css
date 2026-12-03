@@ -58,6 +58,7 @@
       background: #fff7ed; border: 1px solid #fdba74; padding: 12px 14px;
       border-radius: 10px; margin-bottom: 14px; font-size: 13px; color: #9a3412;
     }
+    .field-help { display: block; margin: -7px 0 12px; color: var(--muted); font-size: 12px; }
     .security-note {
       padding: 10px 12px; border-left: 4px solid #f59e0b; background: #fffbeb;
       color: #78350f; font-size: 12px; line-height: 1.5; border-radius: 6px;
