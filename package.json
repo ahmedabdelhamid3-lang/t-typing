@@ -1,0 +1,10 @@
+{
+  "name": "t-typing",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test \"tests/*.test.*\"",
+    "gen:scenarios": "node scripts/gen-scenarios.mjs",
+    "check": "node --check app.js && node --check textutil.js && node --check i18n.js"
+  }
+}

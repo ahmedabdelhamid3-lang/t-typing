@@ -5,91 +5,97 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>talabat Chat Typing Simulator</title>
   <link rel="stylesheet" href="styles.css">
-
 </head>
 <body>
 
 <div class="topbar">
   <div>
     <span class="logo">talabat</span>
-    <strong>Chat Typing Simulator & Batch Rooms</strong>
+    <strong data-i18n="app.title">Chat Typing Simulator & Batch Rooms</strong>
   </div>
-  <div id="topUser" class="hidden">
-    <span id="whoAmI" style="margin-right:14px; font-size:13px; color:#cbd5e1;"></span>
-    <button class="btn btn-dark btn-sm" onclick="signOut()">Switch User / Sign Out</button>
+  <div class="topbar-actions">
+    <span id="whoAmI" class="who hidden"></span>
+    <button class="btn btn-dark btn-sm" id="langBtn" type="button" data-i18n="lang.toggle">العربية</button>
+    <button class="btn btn-dark btn-sm hidden" id="signOutBtn" type="button" data-i18n="app.signOut">Switch User / Sign Out</button>
   </div>
 </div>
 
+<div id="toast" class="toast hidden" role="alert"></div>
+
 <div class="wrap">
-  <!-- ================= ENTRY GATE (TRAINEE NATIONAL ID OR STAFF CODE) ================= -->
-  <div id="gateCard" class="card" style="max-width:480px; margin:45px auto;">
-    <div style="display:flex; gap:8px; margin-bottom:18px;">
-      <button id="modeTraineeBtn" class="tbtn active" style="flex:1;" onclick="switchGate('trainee')">Agent / Trainee Entry</button>
-      <button id="modeStaffBtn" class="tbtn" style="flex:1;" onclick="switchGate('staff')">Trainer / Admin</button>
+  <!-- ================= ENTRY GATE ================= -->
+  <div id="gateCard" class="card gate-card">
+    <div class="gate-tabs">
+      <button id="modeTraineeBtn" class="tbtn active" type="button" data-i18n="gate.trainee">Agent / Trainee Entry</button>
+      <button id="modeStaffBtn" class="tbtn" type="button" data-i18n="gate.staff">Trainer / Admin</button>
     </div>
 
-    <!-- TRAINEE GATE -->
     <div id="gateTrainee">
       <div id="roomBanner" class="invite-banner hidden"></div>
-
-      <h3 style="margin-top:0; margin-bottom:6px;" id="traineeGateTitle">Join Batch Room or Continue Training</h3>
-      <p style="font-size:13px; color:var(--muted); margin-top:0; margin-bottom:14px;">
-        First time? Enter your <b>Room Code</b>, <b>Full Name</b>, email, phone, and <b>14-digit National ID</b> once.<br>
-        Returning? Just enter your <b>14-digit National ID</b>!
-      </p>
+      <h3 class="tight" data-i18n="gate.joinTitle">Join Batch Room or Continue Training</h3>
+      <p class="hint" data-i18n="gate.help">First time? Enter your Room Code, Full Name, email, phone and 14-digit National ID once. Returning? Just enter your 14-digit National ID.</p>
 
       <details id="firstTimeFields" class="registration-details">
-        <summary>First-time registration details (returning trainees need only their National ID)</summary>
-        <label>Batch Room Code (Auto-filled from Invite Link)</label>
-        <input type="text" id="tRoomCode" placeholder="e.g. RM-101">
-
-        <label>Full Name (Required first time only)</label>
-        <input type="text" id="tFullName" placeholder="e.g. Omar Khaled Mohamed">
-        <label>Personal / Work Email *</label>
+        <summary data-i18n="gate.details">First-time registration details (returning trainees need only their National ID)</summary>
+        <label for="tRoomCode" data-i18n="gate.roomCode">Batch Room Code (auto-filled from invite link)</label>
+        <input type="text" id="tRoomCode" placeholder="RM-XXXXXXXX" autocomplete="off">
+        <label for="tFullName" data-i18n="gate.fullName">Full Name (required first time only)</label>
+        <input type="text" id="tFullName" placeholder="e.g. Omar Khaled Mohamed" autocomplete="name">
+        <label for="tWorkEmail" data-i18n="gate.workEmail">Personal / Work Email *</label>
         <input type="email" id="tWorkEmail" autocomplete="email" placeholder="name@example.com">
-        <label>Phone Number *</label>
+        <label for="tPhoneNumber" data-i18n="gate.phone">Phone Number *</label>
         <input type="tel" id="tPhoneNumber" autocomplete="tel" placeholder="+20 ...">
-        <label>Talabat Email <span class="muted">(optional)</span></label>
-        <input type="email" id="tTalabatEmail" autocomplete="email" placeholder="Leave blank if not created yet">
+        <label for="tTalabatEmail" data-i18n="gate.talabatEmail">Talabat Email (optional)</label>
+        <input type="email" id="tTalabatEmail" autocomplete="off" data-i18n-placeholder="gate.talabatEmailPh" placeholder="Leave blank if not created yet">
       </details>
 
-      <label>14-Digit National ID *</label>
-      <input type="password" id="tNationalId" maxlength="14" inputmode="numeric" pattern="[0-9]{14}" autocomplete="off" placeholder="Enter 14 digits" aria-describedby="nationalIdHelp">
-      <small id="nationalIdHelp" class="field-help">National ID must be exactly 14 digits. It is used only to verify your trainee record.</small>
+      <label for="tNationalId" data-i18n="gate.nid">14-Digit National ID *</label>
+      <input type="password" id="tNationalId" maxlength="14" inputmode="numeric" pattern="[0-9]{14}" autocomplete="off" data-i18n-placeholder="gate.nidPh" placeholder="Enter 14 digits" aria-describedby="nationalIdHelp">
+      <small id="nationalIdHelp" class="field-help" data-i18n="gate.nidHelp">National ID must be exactly 14 digits. It is used only to verify your trainee record.</small>
 
-      <button class="btn" id="traineeBtn" style="width:100%; padding:12px;" onclick="enterAsTrainee()">Start Typing Session</button>
+      <button class="btn btn-block" id="traineeBtn" type="button" data-i18n="gate.start">Start Typing Session</button>
     </div>
 
-    <!-- STAFF GATE -->
     <div id="gateStaff" class="hidden">
-      <h3 style="margin-top:0; margin-bottom:6px;">Trainer & Admin Sign In</h3>
-      <p style="font-size:13px; color:var(--muted); margin-top:0; margin-bottom:14px;">
-        Enter the Staff Login Code assigned by your administrator.
-      </p>
-      <label>Staff Login Code *</label>
-      <input type="password" id="sCode" placeholder="Enter Staff Code...">
-      <button class="btn btn-dark" id="staffBtn" style="width:100%; padding:12px;" onclick="enterAsStaff()">Open Trainer / Admin Portal</button>
+      <h3 class="tight">Trainer &amp; Admin Sign In</h3>
+      <p class="hint">Enter the Staff Login Code assigned by your administrator.</p>
+      <label for="sCode">Staff Login Code *</label>
+      <input type="password" id="sCode" placeholder="Enter Staff Code..." autocomplete="off">
+      <button class="btn btn-dark btn-block" id="staffBtn" type="button">Open Trainer / Admin Portal</button>
     </div>
 
-    <p class="security-note">Your National ID is used only for registration/sign-in and is never shown in your profile or reports. Protected data is served through the Supabase Edge Function.</p>
-    <div id="gateErr" style="color:#dc2626; margin-top:12px; font-size:13px; font-weight:600;"></div>
+    <p class="security-note" data-i18n="gate.privacy">Your National ID is used only for registration/sign-in and is never shown in your profile or reports. It is stored only as a salted hash.</p>
+    <div id="gateErr" class="gate-error" role="alert"></div>
   </div>
 
   <!-- ================= MAIN PORTAL ================= -->
   <div id="appArea" class="hidden">
     <div class="tabs" id="navBar"></div>
 
-    <!-- TAB 1: TYPING SIMULATOR -->
+    <!-- Inline edit form (replaces prompt() dialogs) -->
+    <form id="editPanel" class="card edit-panel hidden" autocomplete="off">
+      <h3 id="editPanelTitle" class="tight"></h3>
+      <div id="editPanelFields" class="form-grid"></div>
+      <div class="button-row">
+        <button class="btn" type="submit" id="editPanelSubmit">Save</button>
+        <button class="btn btn-outline" type="button" id="editPanelCancel">Cancel</button>
+      </div>
+    </form>
+
+    <!-- TAB: TYPING SIMULATOR (trainees) / TEST VIEW (admins, client-side only) -->
     <div id="viewSim" class="view-sec hidden">
       <div id="testViewBanner" class="invite-banner hidden">
-        <strong>Test View — QA only.</strong> Preview sessions are never saved to trainee batch reports.
+        <strong>Test View — QA only.</strong> Runs entirely in this browser: nothing is sent to the server or saved to trainee reports.
       </div>
+      <div id="restrictedNote" class="invite-banner hidden" data-i18n="restricted"></div>
       <div id="talabatReminder" class="invite-banner reminder-banner hidden">
-        <strong>Talabat email reminder</strong>
-        <p id="talabatReminderText">Talabat email is not created yet. Add it when available.</p>
+        <strong data-i18n="reminder.title">Talabat email reminder</strong>
+        <p data-i18n="reminder.text">Your Talabat email is not created yet. Please add it as soon as it is available.</p>
         <div class="inline-form">
-          <input type="email" id="myTalabatEmail" placeholder="Talabat email (optional)">
-          <button class="btn btn-sm" onclick="updateMyTalabatEmail()">Save email</button>
+          <label for="myTalabatEmail" class="sr-only" data-i18n="reminder.ph">Talabat email</label>
+          <input type="email" id="myTalabatEmail" autocomplete="off" data-i18n-placeholder="reminder.ph" placeholder="Talabat email">
+          <button class="btn btn-sm" type="button" id="saveTalabatBtn" data-i18n="reminder.save">Save email</button>
+          <button class="btn btn-outline btn-sm" type="button" id="dismissReminderBtn" data-i18n="reminder.dismiss">Remind me in 3 days</button>
         </div>
       </div>
       <div id="myProfileCard" class="card profile-card hidden">
@@ -97,267 +103,282 @@
         <span id="myContactSummary"></span>
       </div>
       <div class="kpis">
-        <div class="kpi"><small>Turn Progress</small><b id="liveTurn">1 / 4</b></div>
-        <div class="kpi"><small>Live Accuracy</small><b id="liveAcc">0%</b></div>
-        <div class="kpi"><small>Typing Errors</small><b id="liveErrors">0</b></div>
-        <div class="kpi"><small>Today's Daily Score</small><b id="myDailyScore">-</b></div>
-        <div class="kpi"><small>Active Scenario</small><b id="curScenarioInfo" style="font-size:14px;">-</b></div>
+        <div class="kpi"><small data-i18n="sim.turnProgress">Turn Progress</small><b id="liveTurn">1 / 4</b></div>
+        <div class="kpi"><small data-i18n="sim.liveAcc">Live Accuracy</small><b id="liveAcc">0%</b></div>
+        <div class="kpi"><small data-i18n="sim.errors">Typing Errors</small><b id="liveErrors">0</b></div>
+        <div class="kpi" id="dailyScoreKpi"><small data-i18n="sim.dailyScore">Today's Daily Score</small><b id="myDailyScore">-</b></div>
+        <div class="kpi"><small data-i18n="sim.scenario">Active Scenario</small><b id="curScenarioInfo" class="kpi-small">-</b></div>
       </div>
 
       <div class="card">
         <div class="test-controls">
-          <label for="testDuration">Test duration</label>
-          <select id="testDuration" aria-label="Test duration">
-            <option value="1">1 minute</option>
-            <option value="2" selected>2 minutes</option>
-            <option value="3">3 minutes</option>
-            <option value="5">5 minutes</option>
+          <label for="testDuration" data-i18n="sim.duration">Test duration</label>
+          <select id="testDuration">
+            <option value="1" data-i18n="sim.min1">1 minute</option>
+            <option value="2" selected data-i18n="sim.min2">2 minutes</option>
+            <option value="3" data-i18n="sim.min3">3 minutes</option>
+            <option value="5" data-i18n="sim.min5">5 minutes</option>
           </select>
-          <span id="testTimer" class="timer-display" role="timer" aria-live="polite">02:00</span>
-          <button class="btn" id="startTestBtn" onclick="startTypingTest()">Start test</button>
-          <span id="testStatus" class="muted">Choose a scenario, then start.</span>
+          <span id="testTimer" class="timer-display" role="timer">02:00</span>
+          <button class="btn" id="startTestBtn" type="button" data-i18n="sim.start">Start test</button>
+          <span id="testStatus" class="muted" role="status" aria-live="polite" data-i18n="sim.choose">Choose a scenario, then start.</span>
         </div>
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:12px;">
-          <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap;">
-            <select id="simDeptFilter" style="width:200px; margin:0;" onchange="pickRandomScenario()">
+        <div class="sim-filters">
+          <div class="filter-row">
+            <label for="simDeptFilter" class="sr-only">Department</label>
+            <select id="simDeptFilter" class="w-200">
               <option value="ALL">All Departments</option>
               <option value="Customer Care">Customer Care</option>
               <option value="Universal">Universal (Rider / Partner)</option>
             </select>
-            <select id="simLangFilter" style="width:150px; margin:0;" onchange="pickRandomScenario()">
+            <label for="simLangFilter" class="sr-only">Language</label>
+            <select id="simLangFilter" class="w-150">
               <option value="ALL">All Languages</option>
               <option value="AR">Arabic (AR)</option>
               <option value="EN">English (EN)</option>
             </select>
           </div>
-          <button class="btn btn-dark btn-sm" style="padding:8px 14px;" onclick="pickRandomScenario()">Next Random Chat</button>
+          <button class="btn btn-dark btn-sm" id="nextChatBtn" type="button" data-i18n="sim.next">Next Random Chat</button>
         </div>
 
         <div class="chat-box" id="chatBox"></div>
         <div class="prompt-bar" id="promptBar"></div>
 
-        <textarea id="typeInput" rows="2" placeholder="Start the timer to begin typing..." disabled></textarea>
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <span id="turnCounter" style="font-size:13px; color:var(--muted); font-weight:600;"></span>
-          <button class="btn" onclick="submitTurnLocal()">Send Reply (Enter)</button>
+        <label for="typeInput" class="sr-only">Your reply</label>
+        <textarea id="typeInput" rows="2" disabled data-i18n-placeholder="sim.placeholderLocked"
+          placeholder="Press Start test to begin typing..."
+          autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+        <div class="send-row">
+          <span id="turnCounter" class="turn-counter"></span>
+          <button class="btn" id="sendBtn" type="button" data-i18n="sim.send">Send Reply (Enter)</button>
         </div>
       </div>
 
       <div id="traineeHistoryCard" class="card hidden">
-        <h3 style="margin-top:0;">My Completed Chats</h3>
+        <h3 class="tight" data-i18n="history.title">My Chats</h3>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Date</th><th>Room</th><th>Scenario</th><th>WPM</th><th>Accuracy</th><th>Score</th></tr></thead>
+            <thead><tr>
+              <th data-i18n="history.date">Date</th><th data-i18n="history.room">Room</th><th data-i18n="history.scenario">Scenario</th>
+              <th data-i18n="history.accuracy">Accuracy</th><th data-i18n="history.score">Score</th>
+              <th data-i18n="history.status">Status</th><th data-i18n="history.notes">Notes</th>
+            </tr></thead>
             <tbody id="tblMyHistory"></tbody>
           </table>
         </div>
       </div>
     </div>
 
-    <!-- TAB 2: BATCH ROOMS & INVITE LINKS -->
+    <!-- TAB: BATCH ROOMS & INVITE LINKS -->
     <div id="viewRooms" class="view-sec hidden">
       <div class="card">
-        <h3 style="margin-top:0; margin-bottom:6px;">Create New Batch Room & Generate Invite Link</h3>
-        <p style="font-size:13px; color:var(--muted); margin-top:0;">
-          Create a room for your new batch and share the Invite Link on WhatsApp/Slack. Trainees will register once using only their <b>Full Name + 14-digit National ID</b>.
-        </p>
-        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:12px;">
+        <h3 class="tight">Create New Batch Room &amp; Generate Invite Link</h3>
+        <p class="hint">Create a room for your new batch and share the Invite Link on WhatsApp/Slack. Trainees register once with their <b>Full Name + 14-digit National ID</b>. Room codes are random and hard to guess.</p>
+        <div class="form-grid">
           <div>
-            <label>Team / Batch Name *</label>
+            <label for="rmName">Team / Batch Name *</label>
             <input type="text" id="rmName" placeholder="e.g. CC Wave 15 - Morning">
           </div>
           <div>
-            <label>Department *</label>
+            <label for="rmDept">Department *</label>
             <select id="rmDept">
               <option value="Customer Care">Customer Care</option>
               <option value="Universal">Universal</option>
             </select>
           </div>
           <div id="rmTrainerWrap" class="hidden">
-            <label>Assign Trainer (Admin)</label>
+            <label for="rmTrainer">Assign Trainer (Admin)</label>
             <select id="rmTrainer"></select>
           </div>
           <div>
-            <label>Custom Room Code (Optional)</label>
-            <input type="text" id="rmCode" placeholder="Auto e.g. RM-4821">
+            <label for="rmCode">Custom Room Code (optional, RM- + 6-12 letters/digits)</label>
+            <input type="text" id="rmCode" placeholder="Auto e.g. RM-K7Q2M9XD">
           </div>
+        </div>
+        <button class="btn" type="button" id="createRoomBtn">Create Room &amp; Generate Link</button>
+      </div>
+
+      <div class="card">
+        <h3 class="tight">My Active Batch Rooms &amp; Invite Links</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Room Code</th><th>Team / Batch Name</th><th>Department</th><th>Trainer</th><th>Registered Trainees</th><th>Invite Link</th></tr>
+            </thead>
+            <tbody id="tblRooms"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
+          <h3 class="tight">Registered Trainees</h3>
           <div>
-            <label>Target WPM</label>
-            <input type="number" id="rmWpm" value="40">
+            <label for="trRoomFilter" class="sr-only">Room</label>
+            <select id="trRoomFilter" class="w-200"><option value="ALL">All Rooms</option></select>
           </div>
         </div>
-        <button class="btn" onclick="createRoom()">Create Room & Generate Link</button>
-      </div>
-
-      <div class="card">
-        <h3 style="margin-top:0;">My Active Batch Rooms & Invite Links</h3>
-        <table>
-          <thead>
-            <tr>
-              <th>Room Code</th><th>Team / Batch Name</th><th>Department</th>
-              <th>Trainer</th><th>Registered Trainees</th><th>Invite Link</th>
-            </tr>
-          </thead>
-          <tbody id="tblRooms"></tbody>
-        </table>
-      </div>
-
-      <div class="card">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-          <h3 style="margin:0;">Registered Trainees</h3>
-          <select id="trRoomFilter" style="width:200px; margin:0;" onchange="renderTraineesTable()">
-            <option value="ALL">All Rooms</option>
-          </select>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>User #</th><th>Full Name</th><th>Room / Batch</th><th>Department</th><th>Work Email</th><th>Phone</th><th>Talabat Email</th><th>Status</th><th>Joined</th><th>Controls</th></tr>
+            </thead>
+            <tbody id="tblTrainees"></tbody>
+          </table>
         </div>
-        <table>
-          <thead>
-            <tr>
-              <th>User #</th><th>Full Name</th><th>Room / Batch</th>
-              <th>Department</th><th>Work Email</th><th>Phone</th><th>Talabat Email</th><th>Status</th><th>Joined</th><th>Controls</th>
-            </tr>
-          </thead>
-          <tbody id="tblTrainees"></tbody>
-        </table>
+        <p class="hint">Deactivate = cannot sign in at all. Restrict = can sign in and see results, but cannot start new tests.</p>
       </div>
     </div>
 
-    <!-- TAB 3: DAILY SCORES & FEED -->
+    <!-- TAB: DAILY SCORES & FEED -->
     <div id="viewScores" class="view-sec hidden">
       <div class="kpis">
         <div class="kpi"><small>Total Trainees</small><b id="kpiTrainees">0</b></div>
-        <div class="kpi"><small>Completed Chats</small><b id="kpiChats">0</b></div>
-        <div class="kpi"><small>Avg WPM</small><b id="kpiWpm">0</b></div>
+        <div class="kpi"><small>Counted Chats</small><b id="kpiChats">0</b></div>
         <div class="kpi"><small>Avg Accuracy</small><b id="kpiAcc">0%</b></div>
+        <div class="kpi"><small>Needs Review</small><b id="kpiReview">0</b></div>
       </div>
 
       <div class="card">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
-          <h3 style="margin:0;">Daily Scoreboard</h3>
+        <div class="card-head">
+          <h3 class="tight">Daily Scoreboard</h3>
           <div class="filter-row">
-            <select id="scRoomFilter" style="width:220px; margin:0;" onchange="renderScoresTables()">
-              <option value="ALL">All Batch Rooms</option>
-            </select>
-            <select id="scDeptFilter" style="width:190px; margin:0;">
+            <label for="scRoomFilter" class="sr-only">Room</label>
+            <select id="scRoomFilter" class="w-220"><option value="ALL">All Batch Rooms</option></select>
+            <label for="scDeptFilter" class="sr-only">Department</label>
+            <select id="scDeptFilter" class="w-190">
               <option value="ALL">All Departments</option>
               <option value="Customer Care">Customer Care</option>
               <option value="Universal">Universal</option>
             </select>
-            <button class="btn btn-outline btn-sm" onclick="exportScoresCsv()">Export CSV</button>
+            <button class="btn btn-outline btn-sm" type="button" id="exportCsvBtn">Export CSV</button>
           </div>
         </div>
-        <table>
-          <thead>
-            <tr>
-              <th>Date</th><th>Team / Batch</th><th>Department</th><th>Trainee Name</th>
-              <th>Chats</th><th>Avg WPM</th><th>Accuracy</th><th>Daily Score</th>
-            </tr>
-          </thead>
-          <tbody id="tblDaily"></tbody>
-        </table>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Date</th><th>Team / Batch</th><th>Department</th><th>Trainee Name</th><th>Chats</th><th>Accuracy</th><th>Daily Score</th><th>Status</th><th>Reason</th></tr>
+            </thead>
+            <tbody id="tblDaily"></tbody>
+          </table>
+        </div>
+        <p class="hint">Daily score = average accuracy-based score of counted chats (verified, flagged and time-expired). Anomalous and abandoned sessions are listed but not counted.</p>
       </div>
 
       <div class="card">
-        <h3 style="margin-top:0;">Live Completed Chats Feed</h3>
-        <table>
-          <thead>
-            <tr>
-              <th>Time</th><th>Team / Batch</th><th>Trainee</th>
-              <th>Scenario</th><th>WPM</th><th>Accuracy</th><th>Score</th>
-            </tr>
-          </thead>
-          <tbody id="tblRecent"></tbody>
-        </table>
+        <h3 class="tight">Live Chats Feed</h3>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Time (Cairo)</th><th>Team / Batch</th><th>Trainee</th><th>Scenario</th><th>Turns</th><th>Accuracy</th><th>Score</th><th>Status</th><th>Reason</th></tr>
+            </thead>
+            <tbody id="tblRecent"></tbody>
+          </table>
+        </div>
       </div>
     </div>
 
-    <!-- TAB 4: TRAINERS MANAGEMENT (ADMIN ONLY) -->
+    <!-- TAB: STAFF MANAGEMENT -->
     <div id="viewStaff" class="view-sec hidden">
       <div class="card">
-        <h3 style="margin-top:0;">Manage Staff & Roles</h3>
+        <h3 class="tight">Manage Staff &amp; Roles</h3>
         <input type="hidden" id="stId">
-        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(200px, 1fr)); gap:12px;">
-          <div><label>Name *</label><input type="text" id="stName" placeholder="e.g. Nourhan Saeed"></div>
-          <div><label>Role</label><select id="stRole"><option value="trainer">Trainer</option><option value="site_manager">Site Manager (Super)</option><option value="admin">Co-Admin</option></select></div>
-          <div><label>Department</label><select id="stDept"><option value="Customer Care">Customer Care</option><option value="Universal">Universal</option><option value="ALL">ALL</option></select></div>
+        <div class="form-grid">
+          <div><label for="stName">Name *</label><input type="text" id="stName" placeholder="e.g. Nourhan Saeed"></div>
+          <div><label for="stRole">Role</label><select id="stRole"><option value="trainer">Trainer</option></select></div>
+          <div><label for="stDept">Department</label><select id="stDept"><option value="Customer Care">Customer Care</option><option value="Universal">Universal</option><option value="ALL">ALL</option></select></div>
           <div>
-            <label>Staff Login Code (required for new users; optional to rotate)</label>
-            <div style="display:flex; gap:6px;">
-              <input type="password" id="stCode" autocomplete="new-password" placeholder="Set or rotate login code" style="margin-bottom:0;">
-              <button class="btn btn-dark btn-sm" onclick="document.getElementById('stCode').value='TRN-'+Math.floor(1000+Math.random()*9000)">Auto</button>
+            <label for="stCode">Staff Login Code (required for new users; optional to rotate)</label>
+            <div class="input-with-button">
+              <input type="password" id="stCode" autocomplete="new-password" placeholder="Set or rotate login code">
+              <button class="btn btn-dark btn-sm" type="button" id="autoCodeBtn">Auto</button>
             </div>
           </div>
         </div>
-        <div id="stNumberWrap" class="hidden"><label>User Number (existing user only)</label><input type="number" id="stUserNumber" min="1" step="1"></div>
-        <button class="btn" onclick="saveStaff()">Save User</button>
-        <button class="btn btn-outline" onclick="clearStaffForm()">Clear Form</button>
+        <div id="stNumberWrap" class="hidden"><label for="stUserNumber">User Number (existing user only)</label><input type="number" id="stUserNumber" min="1" step="1"></div>
+        <button class="btn" type="button" id="saveStaffBtn">Save User</button>
+        <button class="btn btn-outline" type="button" id="clearStaffBtn">Clear Form</button>
       </div>
 
       <div class="card">
-        <h3 style="margin-top:0;">Managed Staff Directory</h3>
-        <table>
-          <thead><tr><th>User #</th><th>Name</th><th>Role</th><th>Department</th><th>Account</th><th>Login Code</th><th>Actions</th></tr></thead>
-          <tbody id="tblStaff"></tbody>
-        </table>
+        <h3 class="tight">Managed Staff Directory</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>User #</th><th>Name</th><th>Role</th><th>Department</th><th>Account</th><th>Login Code</th><th>Actions</th></tr></thead>
+            <tbody id="tblStaff"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div id="migrateCard" class="card hidden">
+        <h3 class="tight">Hash legacy National IDs (main admin)</h3>
+        <p class="hint">One-time maintenance: converts any plaintext National IDs still stored on trainee rows into salted hashes and clears the plaintext. Safe to run repeatedly.</p>
+        <button class="btn btn-dark" type="button" id="migrateIdsBtn">Hash legacy National IDs</button>
       </div>
     </div>
 
-    <!-- TAB 5: CHAT GENERATOR & SCENARIO BANK -->
+    <!-- TAB: CHAT GENERATOR & SCENARIO BANK -->
     <div id="viewGen" class="view-sec hidden">
       <div id="modelKeyBox" class="card hidden">
-        <h3 style="margin-top:0;">AI Model Access (Gemini API Key)</h3>
-        <div style="display:flex; gap:10px;">
-          <input type="password" id="inApiKey" placeholder="Paste Gemini API Key (AIzaSy...)" style="margin:0;">
-          <button class="btn btn-dark" onclick="saveKey()">Save Key</button>
+        <h3 class="tight">AI Model Access (Gemini API Key)</h3>
+        <div class="input-with-button">
+          <label for="inApiKey" class="sr-only">Gemini API key</label>
+          <input type="password" id="inApiKey" placeholder="Paste Gemini API Key (AIzaSy...)" autocomplete="off">
+          <button class="btn btn-dark" type="button" id="saveKeyBtn">Save Key</button>
         </div>
+        <p class="hint">The key is kept for this browser tab only (session storage) and is sent to Google in a request header.</p>
       </div>
 
       <div class="card">
-        <h3 style="margin-top:0;">AI Scenario Generator</h3>
-        <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(190px, 1fr)); gap:12px;">
-          <div><label>Department</label><select id="aiDept"><option value="Customer Care">Customer Care</option><option value="Universal">Universal</option></select></div>
-          <div><label>Channel</label><select id="aiChan"><option value="customer_app">customer_app</option><option value="rider">rider</option><option value="vendor_portal">vendor_portal</option><option value="godroid">godroid</option></select></div>
-          <div><label>Language</label><select id="aiLang"><option value="AR">Arabic (AR)</option><option value="EN">English (EN)</option></select></div>
-          <div><label>Topic / Contact Driver</label><input type="text" id="aiDriver" placeholder="e.g. Missing item / Flat tire"></div>
+        <h3 class="tight">AI Scenario Generator</h3>
+        <div class="form-grid">
+          <div><label for="aiDept">Department</label><select id="aiDept"><option value="Customer Care">Customer Care</option><option value="Universal">Universal</option></select></div>
+          <div><label for="aiChan">Channel</label><select id="aiChan"><option value="customer_app">customer_app</option><option value="rider">rider</option><option value="vendor_portal">vendor_portal</option><option value="godroid">godroid</option></select></div>
+          <div><label for="aiLang">Language</label><select id="aiLang"><option value="AR">Arabic (AR)</option><option value="EN">English (EN)</option></select></div>
+          <div><label for="aiDriver">Topic / Contact Driver</label><input type="text" id="aiDriver" placeholder="e.g. Missing item / Flat tire"></div>
         </div>
-        <button class="btn" onclick="generateViaAi()">Generate Scenario with AI</button>
-        <span id="genMsg" style="margin-left:12px; font-weight:700; color:#166534;"></span>
+        <button class="btn" type="button" id="generateBtn">Generate Scenario with AI</button>
+        <span id="genMsg" class="gen-msg" role="status"></span>
       </div>
 
       <div class="card">
-        <h3 style="margin-top:0;">Add Scenario Manually</h3>
-        <form id="manualScenarioForm" onsubmit="event.preventDefault(); addManualScenario();">
+        <h3 class="tight">Add Scenario Manually</h3>
+        <form id="manualScenarioForm">
           <div class="form-grid">
-            <div><label>Department</label><select id="mDept"><option>Customer Care</option><option>Universal</option></select></div>
-            <div><label>Channel</label><select id="mChannel"><option>customer_app</option><option>rider</option><option>vendor_portal</option><option>godroid</option></select></div>
-            <div><label>Language</label><select id="mLang"><option value="EN">English (EN)</option><option value="AR">Arabic (AR)</option></select></div>
-            <div><label>Topic / Contact Driver</label><input id="mDriver" required></div>
-            <div><label>Partner</label><input id="mPartner"></div>
-            <div><label>Greeting</label><input id="mGreeting" required></div>
+            <div><label for="mDept">Department</label><select id="mDept"><option>Customer Care</option><option>Universal</option></select></div>
+            <div><label for="mChannel">Channel</label><select id="mChannel"><option>customer_app</option><option>rider</option><option>vendor_portal</option><option>godroid</option></select></div>
+            <div><label for="mLang">Language</label><select id="mLang"><option value="EN">English (EN)</option><option value="AR">Arabic (AR)</option></select></div>
+            <div><label for="mDriver">Topic / Contact Driver</label><input id="mDriver" required></div>
+            <div><label for="mPartner">Partner</label><input id="mPartner"></div>
+            <div><label for="mGreeting">Greeting</label><input id="mGreeting" required></div>
           </div>
           <div class="turn-grid">
-            <div><label>Turn 1 — Incoming</label><textarea id="mIncoming1" required></textarea><label>Target reply</label><textarea id="mTarget1" required></textarea></div>
-            <div><label>Turn 2 — Incoming</label><textarea id="mIncoming2" required></textarea><label>Target reply</label><textarea id="mTarget2" required></textarea></div>
-            <div><label>Turn 3 — Incoming</label><textarea id="mIncoming3" required></textarea><label>Target reply</label><textarea id="mTarget3" required></textarea></div>
-            <div><label>Turn 4 — Incoming</label><textarea id="mIncoming4" required></textarea><label>Target reply</label><textarea id="mTarget4" required></textarea></div>
+            <div><label for="mIncoming1">Turn 1 — Incoming</label><textarea id="mIncoming1" required></textarea><label for="mTarget1">Target reply</label><textarea id="mTarget1" required></textarea></div>
+            <div><label for="mIncoming2">Turn 2 — Incoming</label><textarea id="mIncoming2" required></textarea><label for="mTarget2">Target reply</label><textarea id="mTarget2" required></textarea></div>
+            <div><label for="mIncoming3">Turn 3 — Incoming</label><textarea id="mIncoming3" required></textarea><label for="mTarget3">Target reply</label><textarea id="mTarget3" required></textarea></div>
+            <div><label for="mIncoming4">Turn 4 — Incoming</label><textarea id="mIncoming4" required></textarea><label for="mTarget4">Target reply</label><textarea id="mTarget4" required></textarea></div>
           </div>
           <button class="btn" type="submit">Add to Scenario Bank</button>
         </form>
       </div>
 
       <div class="card">
-        <h3 style="margin-top:0;">Scenario Bank (<span id="bankCount">0</span> Scenarios)</h3>
-        <table>
-          <thead><tr><th>ID</th><th>Department</th><th>Channel</th><th>Language</th><th>Driver</th><th>Partner</th></tr></thead>
-          <tbody id="tblBank"></tbody>
-        </table>
+        <h3 class="tight">Scenario Bank (<span id="bankCount">0</span> Scenarios)</h3>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>ID</th><th>Department</th><th>Channel</th><th>Language</th><th>Driver</th><th>Partner</th></tr></thead>
+            <tbody id="tblBank"></tbody>
+          </table>
+        </div>
       </div>
     </div>
   </div>
 </div>
 
-
   <script src="config.js"></script>
   <script src="scenarios.js"></script>
+  <script src="textutil.js"></script>
+  <script src="i18n.js"></script>
   <script src="app.js"></script>
 </body>
 </html>
