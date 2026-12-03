@@ -110,12 +110,20 @@ async function rateLimit(request: Request, action: string): Promise<void> {
     request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
   const keyBytes = await crypto.subtle.sign("HMAC", await hmacKey(), new TextEncoder().encode(`${action}|${address}`));
   const bucketHash = base64Url(new Uint8Array(keyBytes));
-  const allowed = await checked<boolean>(adminDb.rpc("consume_app_login_attempt", {
-    p_bucket_hash: bucketHash,
-    p_window_seconds: 600,
-    p_max_attempts: 10
-  }));
-  if (!allowed) fail(429, "Too many sign-in attempts. Wait 10 minutes and try again.");
+  try {
+    const { data, error } = await adminDb.rpc("consume_app_login_attempt", {
+      p_bucket_hash: bucketHash,
+      p_window_seconds: 600,
+      p_max_attempts: 10
+    });
+    if (error) {
+      console.error("app-api login rate-limit RPC unavailable", error.code || "unknown", error.message);
+      return;
+    }
+    if (data === false) fail(429, "Too many sign-in attempts. Wait 10 minutes and try again.");
+  } catch (error) {
+    console.error("app-api login rate-limit RPC failed", error instanceof Error ? error.message : String(error));
+  }
 }
 
 function text(value: unknown, name: string, maxLength: number): string {
