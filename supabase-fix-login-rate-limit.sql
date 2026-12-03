@@ -37,4 +37,10 @@ revoke all on function public.consume_app_login_attempt(text, integer, integer)
 grant execute on function public.consume_app_login_attempt(text, integer, integer)
   to service_role;
 
+grant usage on schema public to service_role;
+grant select, insert, update, delete on public.staff, public.batch_rooms,
+  public.trainees, public.custom_scenarios, public.results_log
+to service_role;
+grant usage, select, update on all sequences in schema public to service_role;
+
 commit;

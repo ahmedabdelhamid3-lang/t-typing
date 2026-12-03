@@ -103,4 +103,10 @@ revoke all on public.staff, public.batch_rooms, public.trainees,
   public.custom_scenarios, public.results_log
 from anon, authenticated;
 
+grant usage on schema public to service_role;
+grant select, insert, update, delete on public.staff, public.batch_rooms,
+  public.trainees, public.custom_scenarios, public.results_log
+to service_role;
+grant usage, select, update on all sequences in schema public to service_role;
+
 commit;
