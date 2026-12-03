@@ -131,22 +131,39 @@ function finiteNumber(value: unknown, name: string, min: number, max: number): n
   return result;
 }
 
-const traineeFields = "trainee_id,full_name,room_code,team_name,department,trainer_id,trainer_name,work_email,target_wpm,active,joined_at";
-const resultFields = "id,trainee_id,session_date,created_at,full_name,room_code,team_name,department,trainer_id,scenario_id,wpm,accuracy,score";
+function emailValue(value: unknown, name: string, required = false): string {
+  const email = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (!email && !required) return "";
+  if (!email || email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    fail(400, `${name} must be a valid email address.`);
+  }
+  return email;
+}
+
+const traineeFields = "trainee_id,user_number,full_name,room_code,team_name,department,trainer_id,trainer_name,work_email,phone_number,talabat_email,last_talabat_reminder_at,target_wpm,active,access_restricted,joined_at";
+const resultFields = "id,trainee_id,session_date,created_at,full_name,room_code,team_name,department,trainer_id,scenario_id,wpm,accuracy,score,typing_errors,duration_seconds,timer_minutes";
 const scenarioFields = "id,dept,channel,lang,driver,partner,greeting,turns,created_at";
 
 async function traineeById(db: SupabaseClient, traineeId: string) {
   const row = await checked<any>(db.from("trainees").select(traineeFields).eq("trainee_id", traineeId).maybeSingle());
   if (!row || !row.active) fail(401, "Trainee profile is inactive or no longer exists.");
+  if (row.access_restricted) fail(403, "Trainee access is restricted. Contact your trainer.");
   return row;
 }
 
 async function staffById(db: SupabaseClient, staffId: string) {
   const row = await checked<any>(db.from("staff")
-    .select("staff_id,name,role,department,active,staff_code")
+    .select("staff_id,user_number,name,role,department,active,access_restricted")
     .eq("staff_id", staffId).maybeSingle());
-  if (!row || !row.active || !["admin", "trainer"].includes(row.role)) fail(401, "Staff account is inactive or no longer exists.");
+  if (!row || !row.active || !["admin", "site_manager", "trainer"].includes(row.role)) {
+    fail(401, "Staff account is inactive or no longer exists.");
+  }
+  if (row.access_restricted) fail(403, "Staff access is restricted. Contact the main admin.");
   return row;
+}
+
+function isPrivilegedRole(role: unknown): boolean {
+  return role === "admin" || role === "site_manager";
 }
 
 async function customScenarios(db: SupabaseClient, department?: string) {
@@ -158,6 +175,15 @@ async function customScenarios(db: SupabaseClient, department?: string) {
 async function loadState(db: SupabaseClient, claims: Record<string, unknown>) {
   if (claims.type === "trainee") {
     const trainee = await traineeById(db, String(claims.trainee_id));
+    const now = new Date();
+    const lastReminder = trainee.last_talabat_reminder_at ? Date.parse(trainee.last_talabat_reminder_at) : 0;
+    const shouldRemind = !trainee.talabat_email && (!lastReminder || now.getTime() - lastReminder >= 3 * 86400000);
+    if (shouldRemind) {
+      trainee.last_talabat_reminder_at = now.toISOString();
+      await checked(db.from("trainees")
+        .update({ last_talabat_reminder_at: trainee.last_talabat_reminder_at })
+        .eq("trainee_id", trainee.trainee_id));
+    }
     const [history, bank] = await Promise.all([
       checked<any[]>(db.from("results_log").select(resultFields)
         .eq("trainee_id", trainee.trainee_id).order("created_at", { ascending: false }).limit(500)),
@@ -166,10 +192,12 @@ async function loadState(db: SupabaseClient, claims: Record<string, unknown>) {
     return {
       mode: "trainee",
       user: {
-        trainee_id: trainee.trainee_id, name: trainee.full_name, role: "agent",
+        trainee_id: trainee.trainee_id, user_number: trainee.user_number, name: trainee.full_name, role: "agent",
         department: trainee.department, room_code: trainee.room_code, team_name: trainee.team_name,
         trainer_id: trainee.trainer_id, trainer_name: trainee.trainer_name,
-        target_wpm: Number(trainee.target_wpm) || 40
+        target_wpm: Number(trainee.target_wpm) || 40, work_email: trainee.work_email || "",
+        phone_number: trainee.phone_number || "", talabat_email: trainee.talabat_email || "",
+        talabat_email_reminder: shouldRemind
       },
       bank,
       myHistory: history,
@@ -178,22 +206,29 @@ async function loadState(db: SupabaseClient, claims: Record<string, unknown>) {
   }
 
   const staff = claims.system_admin === true
-    ? { staff_id: "system-admin", name: "System Admin", role: "admin", department: "ALL", active: true }
+    ? { staff_id: "system-admin", user_number: null, name: "System Admin", role: "admin", department: "ALL", active: true, access_restricted: false }
     : await staffById(db, String(claims.staff_id));
-  const isAdmin = staff.role === "admin";
+  const canManageAll = isPrivilegedRole(staff.role);
+  const isPrimaryAdmin = claims.system_admin === true;
   let roomQuery = db.from("batch_rooms").select("*").order("created_at", { ascending: false });
-  if (!isAdmin) roomQuery = roomQuery.eq("trainer_id", staff.staff_id);
+  if (!canManageAll) roomQuery = roomQuery.eq("trainer_id", staff.staff_id);
   const [rooms, bank, staffList] = await Promise.all([
     checked<any[]>(roomQuery),
     customScenarios(db),
-    isAdmin
-      ? checked<any[]>(db.from("staff").select("staff_id,name,role,department,staff_code,active,created_at").order("name"))
+    canManageAll
+      ? (() => {
+        let query = db.from("staff")
+          .select("staff_id,user_number,name,role,department,active,access_restricted,created_at")
+          .order("name");
+        if (!isPrimaryAdmin) query = query.eq("role", "trainer");
+        return checked<any[]>(query);
+      })()
       : Promise.resolve([])
   ]);
   const roomCodes = rooms.map(room => room.room_code);
   let trainees: any[] = [];
   let logs: any[] = [];
-  if (isAdmin) {
+  if (canManageAll) {
     const [traineeRows, resultRows] = await Promise.all([
       checked<any[]>(db.from("trainees").select(traineeFields).order("joined_at", { ascending: false })),
       checked<any[]>(db.from("results_log").select(resultFields).order("created_at", { ascending: false }).limit(2000))
@@ -218,6 +253,7 @@ async function loadState(db: SupabaseClient, claims: Record<string, unknown>) {
     mode: "staff",
     user: {
       staff_id: staff.staff_id, name: staff.name, role: staff.role,
+      user_number: staff.user_number, is_primary_admin: isPrimaryAdmin,
       department: staff.department || "Customer Care", target_wpm: 40
     },
     rooms, trainees, recentLogs: logs, daily: logs, staff: staffList, bank
@@ -237,6 +273,11 @@ async function handleTraineeLogin(db: SupabaseClient, body: Record<string, unkno
   if (!trainee) {
     const roomCode = text(body.room_code, "Room Code", 32).toUpperCase();
     const fullName = text(body.full_name, "Full Name", 160);
+    const workEmail = emailValue(body.work_email, "Personal / Work Email", true);
+    const phoneNumber = text(body.phone_number, "Phone Number", 32);
+    const normalizedPhone = phoneNumber.replace(/[\s().-]/g, "");
+    if (!/^\+?\d{7,15}$/.test(normalizedPhone)) fail(400, "Enter a valid phone number (7 to 15 digits).");
+    const talabatEmail = emailValue(body.talabat_email, "Talabat Email");
     if (fullName.length < 3) fail(400, "Enter your full name to register.");
     const room = await checked<any>(db.from("batch_rooms").select("*")
       .eq("room_code", roomCode).eq("active", true).maybeSingle());
@@ -244,7 +285,9 @@ async function handleTraineeLogin(db: SupabaseClient, body: Record<string, unkno
     const inserted = await db.from("trainees").insert({
       national_id: nationalId, full_name: fullName, room_code: room.room_code,
       team_name: room.team_name, department: room.department, trainer_id: room.trainer_id,
-      trainer_name: room.trainer_name, work_email: "", target_wpm: room.target_wpm || 40, active: true
+      trainer_name: room.trainer_name, work_email: workEmail, phone_number: normalizedPhone,
+      talabat_email: talabatEmail, target_wpm: room.target_wpm || 40,
+      active: true, access_restricted: false
     }).select(traineeFields).single();
     if (inserted.error) {
       if (inserted.error.code !== "23505") fail(500, "Could not register trainee. Check the Supabase schema and try again.");
@@ -256,13 +299,14 @@ async function handleTraineeLogin(db: SupabaseClient, body: Record<string, unkno
     }
   }
   if (!trainee.active) fail(403, "Trainee profile is inactive. Contact your trainer.");
+  if (trainee.access_restricted) fail(403, "Trainee access is restricted. Contact your trainer.");
   return await issueState(db, { type: "trainee", trainee_id: trainee.trainee_id });
 }
 
 async function handleStaffLogin(db: SupabaseClient, body: Record<string, unknown>, request: Request) {
   const code = text(body.staff_code, "Staff code", 100);
   await rateLimit(request, "staff-login");
-  const matches = await checked<any[]>(db.from("staff").select("staff_id,name,role,department,active")
+  const matches = await checked<any[]>(db.from("staff").select("staff_id,name,role,department,active,access_restricted")
     .eq("staff_code", code).limit(2));
   if (matches.length > 1) fail(409, "Staff code is ambiguous. Ask an admin to make staff codes unique.");
   let staff = matches[0] || null;
@@ -295,8 +339,12 @@ function assertRole(user: Record<string, any>, role: string) {
 }
 
 async function saveResult(db: SupabaseClient, user: Record<string, any>, type: string, body: Record<string, unknown>) {
+  if (type !== "trainee") fail(403, "Only trainee training sessions are included in batch results.");
   const wpm = finiteNumber(body.wpm, "WPM", 0, 1000);
   const accuracy = finiteNumber(body.accuracy, "Accuracy", 0, 100);
+  const typingErrors = finiteNumber(body.typing_errors ?? 0, "Typing errors", 0, 100000);
+  const durationSeconds = finiteNumber(body.duration_seconds ?? 0, "Duration", 0, 86400);
+  const timerMinutes = finiteNumber(body.timer_minutes ?? 0, "Timer duration", 0, 60);
   const scenarioId = text(body.scenario_id, "Scenario", 160);
   const department = type === "trainee"
     ? user.department
@@ -309,15 +357,14 @@ async function saveResult(db: SupabaseClient, user: Record<string, any>, type: s
     room_code: user.room_code || "STAFF_DEMO",
     team_name: user.team_name || "Trainer Demo",
     department,
-    trainer_id: user.trainer_id || (type === "staff" && user.staff_id !== "system-admin" ? user.staff_id : null),
+    trainer_id: user.trainer_id,
     scenario_id: scenarioId,
-    wpm,
-    accuracy
+    wpm, accuracy, typing_errors: typingErrors,
+    duration_seconds: durationSeconds, timer_minutes: timerMinutes
   };
   const targetWpm = Number(user.target_wpm) || 40;
   row.score = Number(Math.min(100, Math.min(wpm / targetWpm, 1.15) * 60 + (accuracy / 100) * 40).toFixed(1));
   await checked(db.from("results_log").insert(row));
-  if (type !== "trainee") return { daily_score: row.score, history: [] };
   const history = await checked<any[]>(db.from("results_log").select(resultFields)
     .eq("trainee_id", user.trainee_id).order("created_at", { ascending: false }).limit(500));
   const todayRows = history.filter(item => item.session_date === row.session_date);
@@ -375,23 +422,25 @@ async function handleAction(request: Request, body: Record<string, unknown>) {
 
   if (action === "create-room" || action === "update-room") {
     if (claims.type !== "staff") fail(403, "Staff permission required.");
-    const isAdmin = user.role === "admin";
+    const canManageAll = isPrivilegedRole(user.role);
     const roomCode = typeof body.room_code === "string" ? body.room_code.trim().toUpperCase() : "";
     const teamName = text(body.team_name, "Team name", 120);
     const targetWpm = finiteNumber(body.target_wpm, "Target WPM", 1, 300);
-    const department = isAdmin
+    const department = canManageAll
       ? text(body.department, "Department", 32)
       : user.department;
     if (!["Customer Care", "Universal"].includes(department)) fail(400, "Invalid department.");
     let trainerId = user.staff_id;
     let trainerName = user.name;
-    if (isAdmin && body.trainer_id) {
+    if (canManageAll && body.trainer_id) {
       const trainer = await checked<any>(adminDb.from("staff")
-        .select("staff_id,name,role,active").eq("staff_id", body.trainer_id).maybeSingle());
-      if (!trainer || !trainer.active || trainer.role !== "trainer") fail(400, "Choose an active trainer.");
+        .select("staff_id,name,role,active,access_restricted").eq("staff_id", body.trainer_id).maybeSingle());
+      if (!trainer || !trainer.active || trainer.access_restricted || trainer.role !== "trainer") {
+        fail(400, "Choose an active, unrestricted trainer.");
+      }
       trainerId = trainer.staff_id;
       trainerName = trainer.name;
-    } else if (isAdmin) {
+    } else if (canManageAll) {
       fail(400, "Assign a trainer to this room.");
     }
     if (action === "create-room") {
@@ -406,60 +455,146 @@ async function handleAction(request: Request, body: Record<string, unknown>) {
       return await loadState(adminDb, claims);
     }
     if (!/^RM-\d{4}$/.test(roomCode)) fail(400, "Invalid room code.");
-    if (!isAdmin) {
+    if (!canManageAll) {
       const ownedRoom = await checked<any>(adminDb.from("batch_rooms")
         .select("room_code").eq("room_code", roomCode).eq("trainer_id", user.staff_id).maybeSingle());
       if (!ownedRoom) fail(403, "You can only edit your own rooms.");
     }
     const updates: Record<string, unknown> = { team_name: teamName, target_wpm: targetWpm };
-    if (isAdmin) Object.assign(updates, {
+    if (canManageAll) Object.assign(updates, {
       department, trainer_id: trainerId, trainer_name: trainerName
     });
     let updateRoom = adminDb.from("batch_rooms").update(updates).eq("room_code", roomCode);
-    if (!isAdmin) updateRoom = updateRoom.eq("trainer_id", user.staff_id);
+    if (!canManageAll) updateRoom = updateRoom.eq("trainer_id", user.staff_id);
     await checked(updateRoom);
     const traineeUpdates: Record<string, unknown> = { team_name: teamName, target_wpm: targetWpm };
-    if (isAdmin) Object.assign(traineeUpdates, {
+    if (canManageAll) Object.assign(traineeUpdates, {
       department, trainer_id: trainerId, trainer_name: trainerName
     });
     let updateTrainees = adminDb.from("trainees").update(traineeUpdates).eq("room_code", roomCode);
-    if (!isAdmin) updateTrainees = updateTrainees.eq("trainer_id", user.staff_id);
+    if (!canManageAll) updateTrainees = updateTrainees.eq("trainer_id", user.staff_id);
     await checked(updateTrainees);
     return await loadState(adminDb, claims);
   }
 
-  if (action === "update-trainee-email") {
-    if (claims.type !== "staff") fail(403, "Staff permission required.");
-    const traineeId = text(body.trainee_id, "Trainee", 64);
-    const email = typeof body.work_email === "string" ? body.work_email.trim().toLowerCase() : "";
-    if (email && (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254)) fail(400, "Enter a valid work email.");
-    let update = adminDb.from("trainees").update({ work_email: email }).eq("trainee_id", traineeId);
-    if (user.role === "trainer") update = update.eq("trainer_id", user.staff_id);
+  if (action === "update-trainee-contact" || action === "update-own-contact") {
+    const isOwnContact = action === "update-own-contact";
+    if (isOwnContact && claims.type !== "trainee") fail(403, "Trainee session required.");
+    if (!isOwnContact && (claims.type !== "staff" || !["trainer", "admin", "site_manager"].includes(user.role))) {
+      fail(403, "Staff permission required.");
+    }
+    const traineeId = isOwnContact ? String(user.trainee_id) : text(body.trainee_id, "Trainee", 64);
+    const updates: Record<string, string> = {};
+    if (Object.hasOwn(body, "work_email")) updates.work_email = emailValue(body.work_email, "Personal / Work Email");
+    if (Object.hasOwn(body, "phone_number")) {
+      const phone = text(body.phone_number, "Phone Number", 32).replace(/[\s().-]/g, "");
+      if (!/^\+?\d{7,15}$/.test(phone)) fail(400, "Enter a valid phone number (7 to 15 digits).");
+      updates.phone_number = phone;
+    }
+    if (Object.hasOwn(body, "talabat_email")) updates.talabat_email = emailValue(body.talabat_email, "Talabat Email");
+    if (!Object.keys(updates).length) fail(400, "Provide at least one contact field to update.");
+
+    let update = adminDb.from("trainees").update(updates).eq("trainee_id", traineeId);
+    if (isOwnContact) update = update.eq("trainee_id", user.trainee_id);
+    else if (user.role === "trainer") update = update.eq("trainer_id", user.staff_id);
     const updated = await checked<any[]>(update.select("trainee_id"));
     if (!updated.length) fail(404, "Trainee not found in your rooms.");
     return await loadState(adminDb, claims);
   }
 
   if (action === "save-staff") {
-    assertRole(user, "admin");
+    if (claims.type !== "staff" || !isPrivilegedRole(user.role)) fail(403, "Admin or Site Manager permission required.");
+    const isPrimaryAdmin = claims.system_admin === true;
     const staffId = typeof body.staff_id === "string" ? body.staff_id : "";
     const name = text(body.name, "Name", 160);
-    const code = text(body.staff_code, "Staff code", 100);
+    const code = typeof body.staff_code === "string" && body.staff_code.trim()
+      ? text(body.staff_code, "Staff code", 100)
+      : "";
     const role = text(body.role, "Role", 16).toLowerCase();
     const department = text(body.department, "Department", 32);
-    if (!["admin", "trainer"].includes(role) || !["Customer Care", "Universal", "ALL"].includes(department)) {
+    if (!["admin", "site_manager", "trainer"].includes(role) ||
+        !["Customer Care", "Universal", "ALL"].includes(department) ||
+        (role === "trainer" && department === "ALL")) {
       fail(400, "Invalid staff role or department.");
     }
-    let duplicateQuery = adminDb.from("staff").select("staff_id").eq("staff_code", code);
-    if (staffId) duplicateQuery = duplicateQuery.neq("staff_id", staffId);
-    if ((await checked<any[]>(duplicateQuery.limit(1))).length) fail(409, "Staff code is already assigned.");
+    if (!isPrimaryAdmin && role !== "trainer") {
+      fail(403, "Only the main admin can create or manage Admin and Site Manager accounts.");
+    }
+    if (!staffId && !code) fail(400, "Staff code is required for a new account.");
     if (staffId) {
-      await checked(adminDb.from("staff").update({ name, role, department, staff_code: code, active: true })
-        .eq("staff_id", staffId));
+      const existing = await checked<any>(adminDb.from("staff")
+        .select("staff_id,role").eq("staff_id", staffId).maybeSingle());
+      if (!existing) fail(404, "Staff account not found.");
+      if (!isPrimaryAdmin && existing.role !== "trainer") {
+        fail(403, "Site Managers can only manage trainer accounts.");
+      }
+    }
+    if (code) {
+      let duplicateQuery = adminDb.from("staff").select("staff_id").eq("staff_code", code);
+      if (staffId) duplicateQuery = duplicateQuery.neq("staff_id", staffId);
+      if ((await checked<any[]>(duplicateQuery.limit(1))).length) fail(409, "Staff code is already assigned.");
+    }
+    if (staffId) {
+      const updates: Record<string, string> = { name, role, department };
+      if (code) updates.staff_code = code;
+      await checked(adminDb.from("staff").update(updates).eq("staff_id", staffId));
     } else {
       await checked(adminDb.from("staff").insert({
-        staff_id: `STF_${crypto.randomUUID().slice(0, 8)}`, name, role, department, staff_code: code, active: true
+        staff_id: `STF_${crypto.randomUUID().slice(0, 8)}`, name, role, department,
+        staff_code: code, active: true, access_restricted: false
       }));
+    }
+    return await loadState(adminDb, claims);
+  }
+
+  if (action === "update-user-status") {
+    if (claims.type !== "staff" || !isPrivilegedRole(user.role)) fail(403, "Admin or Site Manager permission required.");
+    const userType = text(body.user_type, "User type", 16);
+    const targetId = text(body.target_id, "User", 64);
+    const updates: Record<string, unknown> = {};
+    if (typeof body.active === "boolean") updates.active = body.active;
+    if (typeof body.access_restricted === "boolean") updates.access_restricted = body.access_restricted;
+    if (Object.keys(updates).length === 0 && body.user_number === undefined) {
+      fail(400, "Choose an account status or user number to update.");
+    }
+
+    if (userType === "staff") {
+      const target = await checked<any>(adminDb.from("staff")
+        .select("staff_id,role").eq("staff_id", targetId).maybeSingle());
+      if (!target) fail(404, "Staff account not found.");
+      if (target.role !== "trainer" && claims.system_admin !== true) {
+        fail(403, "Only the main admin can manage Admin and Site Manager accounts.");
+      }
+      if (target.staff_id === user.staff_id && claims.system_admin !== true) {
+        fail(403, "You cannot restrict or deactivate your own account.");
+      }
+      if (body.user_number !== undefined) {
+        const number = finiteNumber(body.user_number, "User number", 1, 2147483647);
+        if (!Number.isInteger(number)) fail(400, "User number must be a whole number.");
+        await checked(adminDb.rpc("set_app_user_number", {
+          p_user_type: "staff", p_user_id: targetId, p_user_number: number
+        }));
+      }
+      if (Object.keys(updates).length) {
+        await checked(adminDb.from("staff").update(updates).eq("staff_id", targetId));
+      }
+    } else if (userType === "trainee") {
+      const targetQuery = adminDb.from("trainees")
+        .select("trainee_id,trainer_id").eq("trainee_id", targetId);
+      const target = await checked<any>(targetQuery.maybeSingle());
+      if (!target) fail(404, "Trainee account not found.");
+      if (body.user_number !== undefined) {
+        const number = finiteNumber(body.user_number, "User number", 1, 2147483647);
+        if (!Number.isInteger(number)) fail(400, "User number must be a whole number.");
+        await checked(adminDb.rpc("set_app_user_number", {
+          p_user_type: "trainee", p_user_id: targetId, p_user_number: number
+        }));
+      }
+      if (Object.keys(updates).length) {
+        await checked(adminDb.from("trainees").update(updates).eq("trainee_id", targetId));
+      }
+    } else {
+      fail(400, "Invalid user type.");
     }
     return await loadState(adminDb, claims);
   }

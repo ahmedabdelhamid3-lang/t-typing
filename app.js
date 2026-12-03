@@ -10,15 +10,24 @@ let CUR_CHAT = null;
 let TURN_I = 0;
 let TURN_START = null;
 let TURN_STATS = [];
+let TEST_VIEW_MODE = false;
+let TEST_STARTED_AT = null;
+let TEST_DEADLINE = null;
+let TEST_DURATION_SECONDS = 120;
+let TEST_TIMER_ID = null;
+let TEST_FINISHED = false;
 
 window.addEventListener("DOMContentLoaded", async () => {
+  localStorage.removeItem("tlb_trainee_nid");
   document.getElementById("tRoomCode").value = ROOM_CODE;
   document.getElementById("tRoomCode").readOnly = Boolean(ROOM_CODE);
+  document.getElementById("firstTimeFields").open = Boolean(ROOM_CODE);
   if (ROOM_CODE) await showRoomBanner();
   document.getElementById("inApiKey").value = localStorage.getItem(KEY_STORAGE) || "";
   document.getElementById("scDeptFilter").addEventListener("change", renderScoresTables);
   document.getElementById("typeInput").addEventListener("input", onTypeLive);
   document.getElementById("typeInput").addEventListener("keydown", onKeyCheck);
+  document.getElementById("testDuration").addEventListener("change", updateTimerDisplay);
   document.getElementById("tNationalId").addEventListener("keydown", e => {
     if (e.key === "Enter") enterAsTrainee();
   });
@@ -104,6 +113,9 @@ async function enterAsTrainee() {
   const nationalId = document.getElementById("tNationalId").value.trim();
   const roomCode = document.getElementById("tRoomCode").value.trim().toUpperCase();
   const fullName = document.getElementById("tFullName").value.trim();
+  const workEmail = document.getElementById("tWorkEmail").value.trim();
+  const phoneNumber = document.getElementById("tPhoneNumber").value.trim();
+  const talabatEmail = document.getElementById("tTalabatEmail").value.trim();
   setBusy(button, true, "Verifying…");
   try {
     if (!/^\d{14}$/.test(nationalId)) {
@@ -112,7 +124,8 @@ async function enterAsTrainee() {
     }
     document.getElementById("nationalIdHelp").textContent = "National ID must be exactly 14 digits. It is used only to verify your trainee record.";
     const result = await apiRequest("trainee-login", {
-      national_id: nationalId, room_code: roomCode, full_name: fullName
+      national_id: nationalId, room_code: roomCode, full_name: fullName,
+      work_email: workEmail, phone_number: phoneNumber, talabat_email: talabatEmail
     }, "");
     saveSession(result.session_token);
     document.getElementById("tNationalId").value = "";
@@ -121,6 +134,7 @@ async function enterAsTrainee() {
   } catch (error) {
     showGateError(error);
   } finally {
+    document.getElementById("tNationalId").value = "";
     setBusy(button, false, "Start Typing Session");
   }
 }
@@ -155,16 +169,25 @@ function launchApp(payload) {
   document.getElementById("appArea").classList.remove("hidden");
   document.getElementById("topUser").classList.remove("hidden");
   document.getElementById("whoAmI").textContent = payload.mode === "trainee"
-    ? `${payload.user.name} | Batch: ${payload.user.team_name}`
-    : `${payload.user.name} (${payload.user.role.toUpperCase()} | ${payload.user.department})`;
+    ? `User #${payload.user.user_number} | ${payload.user.name} | Batch: ${payload.user.team_name}`
+    : `${payload.user.name} (${roleLabel(payload.user.role)} | ${payload.user.department})`;
+  document.getElementById("testViewBanner").classList.toggle("hidden", !TEST_VIEW_MODE);
   if (payload.mode === "trainee") {
     document.getElementById("myDailyScore").textContent = payload.myToday?.daily_score ?? "-";
     document.getElementById("traineeHistoryCard").classList.remove("hidden");
+    document.getElementById("myProfileCard").classList.remove("hidden");
+    document.getElementById("myUserNumber").textContent = `User #${payload.user.user_number}`;
+    document.getElementById("myContactSummary").textContent =
+      `${payload.user.work_email || "No email"} · ${payload.user.phone_number || "No phone"} · Talabat email: ${payload.user.talabat_email || "Not Created Yet"}`;
+    document.getElementById("myTalabatEmail").value = payload.user.talabat_email || "";
+    document.getElementById("talabatReminder").classList.toggle("hidden", !payload.user.talabat_email_reminder);
     renderMyHistory(payload.myHistory || []);
     document.getElementById("simDeptFilter").value = payload.user.department;
     document.getElementById("simDeptFilter").disabled = true;
   } else {
     document.getElementById("traineeHistoryCard").classList.add("hidden");
+    document.getElementById("myProfileCard").classList.add("hidden");
+    document.getElementById("talabatReminder").classList.add("hidden");
     document.getElementById("simDeptFilter").disabled = false;
   }
   setupTabs();
@@ -185,19 +208,27 @@ function setupTabs() {
   if (STATE.mode === "staff") {
     tabs.push(["viewRooms", "Batch Rooms & Invite Links"]);
     tabs.push(["viewScores", "Daily Scores & Feed"]);
-    document.getElementById("modelKeyBox").classList.remove("hidden");
-    if (STATE.user.role === "admin") {
+    if (isPrivilegedRoleFrontend(STATE.user.role)) {
       tabs.push(["viewStaff", "Trainers Management"]);
       document.getElementById("rmTrainerWrap").classList.remove("hidden");
     }
     tabs.push(["viewGen", "Chat Generator & Bank"]);
+    if (isPrivilegedRoleFrontend(STATE.user.role)) tabs.push(["viewSim", "Test View (QA)"]);
+    document.getElementById("modelKeyBox").classList.remove("hidden");
+  } else {
+    tabs.push(["viewSim", "Typing Test"]);
   }
-  tabs.push(["viewSim", "Typing Simulator"]);
   for (const [viewId, title] of tabs) {
     const button = document.createElement("button");
     button.className = "tbtn";
     button.textContent = title;
     button.addEventListener("click", () => {
+      if (viewId === "viewSim" && STATE.mode === "staff" && isPrivilegedRoleFrontend(STATE.user.role)) {
+        TEST_VIEW_MODE = true;
+      } else {
+        TEST_VIEW_MODE = false;
+      }
+      document.getElementById("testViewBanner").classList.toggle("hidden", !TEST_VIEW_MODE);
       document.querySelectorAll(".view-sec").forEach(section => section.classList.add("hidden"));
       nav.querySelectorAll(".tbtn").forEach(tab => tab.classList.remove("active"));
       document.getElementById(viewId).classList.remove("hidden");
@@ -208,8 +239,22 @@ function setupTabs() {
   nav.firstElementChild?.click();
 }
 
+function isPrivilegedRoleFrontend(role) {
+  return role === "admin" || role === "site_manager";
+}
+
+function roleLabel(role) {
+  if (role === "site_manager") return "Site Manager (Super)";
+  if (role === "admin") return "Admin";
+  if (role === "trainer") return "Trainer";
+  return String(role || "").toUpperCase();
+}
+
 function pickRandomScenario() {
   if (!STATE) return;
+  if (TEST_STARTED_AT && !TEST_FINISHED && !confirm("Discard the current timed test and start a different scenario?")) return;
+  if (TEST_TIMER_ID) clearInterval(TEST_TIMER_ID);
+  TEST_TIMER_ID = null;
   const department = document.getElementById("simDeptFilter").value;
   const language = document.getElementById("simLangFilter").value;
   let options = STATE.bank.filter(item =>
@@ -224,6 +269,16 @@ function pickRandomScenario() {
   TURN_I = 0;
   TURN_START = null;
   TURN_STATS = [];
+  TEST_STARTED_AT = null;
+  TEST_DEADLINE = null;
+  TEST_FINISHED = false;
+  TEST_DURATION_SECONDS = Number(document.getElementById("testDuration").value) * 60;
+  document.getElementById("testDuration").disabled = false;
+  document.getElementById("startTestBtn").disabled = false;
+  document.getElementById("startTestBtn").textContent = "Start test";
+  document.getElementById("testStatus").textContent = "Choose a scenario, then start.";
+  showLiveMetrics({ wpm: 0, accuracy: 0, errors: 0 });
+  updateTimerDisplay();
   document.getElementById("chatBox").replaceChildren();
   const direction = CUR_CHAT.lang === "AR" ? "rtl" : "ltr";
   document.getElementById("chatBox").dir = direction;
@@ -245,17 +300,42 @@ function addChatBubble(type, text) {
 
 function loadTurnUI() {
   if (TURN_I >= CUR_CHAT.turns.length) {
-    finishWholeChat();
+    finishWholeChat("completed");
     return;
   }
   const input = document.getElementById("typeInput");
-  input.disabled = false;
+  input.disabled = !TEST_STARTED_AT || TEST_FINISHED;
   input.value = "";
-  TURN_START = null;
   addChatBubble("in", CUR_CHAT.turns[TURN_I].incoming);
   renderPromptHighlight("");
   document.getElementById("turnCounter").textContent = `Turn ${TURN_I + 1} of ${CUR_CHAT.turns.length}`;
-  input.focus();
+  if (!input.disabled) input.focus();
+}
+
+function startTypingTest() {
+  if (!CUR_CHAT || TEST_FINISHED || TEST_STARTED_AT) return;
+  TEST_DURATION_SECONDS = Number(document.getElementById("testDuration").value) * 60;
+  TEST_STARTED_AT = Date.now();
+  TEST_DEADLINE = TEST_STARTED_AT + TEST_DURATION_SECONDS * 1000;
+  document.getElementById("typeInput").disabled = false;
+  document.getElementById("testDuration").disabled = true;
+  document.getElementById("startTestBtn").disabled = true;
+  document.getElementById("testStatus").textContent = "Test in progress";
+  showLiveMetrics({ wpm: 0, accuracy: 0, errors: 0 });
+  updateTimerDisplay();
+  TEST_TIMER_ID = setInterval(updateTimerDisplay, 250);
+  document.getElementById("typeInput").focus();
+}
+
+function updateTimerDisplay() {
+  const duration = Number(document.getElementById("testDuration").value || 2) * 60;
+  const remaining = TEST_DEADLINE
+    ? Math.max(0, Math.ceil((TEST_DEADLINE - Date.now()) / 1000))
+    : duration;
+  const display = document.getElementById("testTimer");
+  display.textContent = `${String(Math.floor(remaining / 60)).padStart(2, "0")}:${String(remaining % 60).padStart(2, "0")}`;
+  display.classList.toggle("timer-low", remaining > 0 && remaining <= 10);
+  if (TEST_DEADLINE && remaining === 0 && !TEST_FINISHED) finishWholeChat("time expired");
 }
 
 function renderPromptHighlight(typed) {
@@ -273,13 +353,13 @@ function renderPromptHighlight(typed) {
 }
 
 function onTypeLive() {
+  if (!CUR_CHAT || TEST_FINISHED || !TEST_STARTED_AT) return;
   const typed = document.getElementById("typeInput").value;
-  if (!TURN_START && typed.length) TURN_START = Date.now();
   renderPromptHighlight(typed);
-  const target = CUR_CHAT.turns[TURN_I].target;
-  const elapsedMinutes = TURN_START ? Math.max((Date.now() - TURN_START) / 60000, 0.01) : 0;
-  document.getElementById("liveWpm").textContent = elapsedMinutes ? Math.round((typed.length / 5) / elapsedMinutes) : 0;
-  document.getElementById("liveAcc").textContent = `${calcAccuracy(target, typed)}%`;
+  const attempts = [...TURN_STATS];
+  if (TURN_I < CUR_CHAT.turns.length) attempts.push({ target: CUR_CHAT.turns[TURN_I].target, typed });
+  const metrics = calculateTestMetrics(attempts, (Date.now() - TEST_STARTED_AT) / 1000);
+  showLiveMetrics(metrics);
 }
 
 function onKeyCheck(event) {
@@ -290,51 +370,109 @@ function onKeyCheck(event) {
 }
 
 function submitTurnLocal() {
-  if (!CUR_CHAT || TURN_I >= CUR_CHAT.turns.length) return;
-  const typed = document.getElementById("typeInput").value;
+  if (!CUR_CHAT || TURN_I >= CUR_CHAT.turns.length || TEST_FINISHED || !TEST_STARTED_AT) return;
+  const input = document.getElementById("typeInput");
+  const typed = input.value;
   if (!typed.trim()) return;
-  const seconds = TURN_START ? Math.max((Date.now() - TURN_START) / 1000, 1) : 1;
   const target = CUR_CHAT.turns[TURN_I].target;
-  const wpm = Number(((typed.length / 5) / (seconds / 60)).toFixed(1));
+  const metrics = calculateTestMetrics([...TURN_STATS, { typed, target }], (Date.now() - TEST_STARTED_AT) / 1000);
+  const wpm = metrics.wpm;
   const accuracy = calcAccuracy(target, typed);
-  TURN_STATS.push({ wpm, accuracy });
+  TURN_STATS.push({ typed, target });
   addChatBubble("out", `${typed}  [${wpm} WPM | ${accuracy}%]`);
+  input.value = "";
   TURN_I++;
   loadTurnUI();
 }
 
-async function finishWholeChat() {
+function calculateTestMetrics(attempts, elapsedSeconds) {
+  let characters = 0;
+  let targetCharacters = 0;
+  let correctCharacters = 0;
+  let errors = 0;
+  for (const attempt of attempts) {
+    const target = attempt.target || "";
+    const typed = attempt.typed || "";
+    characters += typed.length;
+    targetCharacters += target.length;
+    const compareLength = Math.max(target.length, typed.length);
+    let correct = 0;
+    for (let index = 0; index < Math.min(target.length, typed.length); index++) {
+      if (target[index] === typed[index]) correct++;
+    }
+    correctCharacters += correct;
+    errors += compareLength - correct;
+  }
+  const denominator = Math.max(targetCharacters, characters, 1);
+  const minutes = Math.max(elapsedSeconds / 60, 1 / 60);
+  return {
+    characters,
+    errors,
+    wpm: Number(((characters / 5) / minutes).toFixed(1)),
+    accuracy: Number(((correctCharacters / denominator) * 100).toFixed(1))
+  };
+}
+
+function showLiveMetrics(metrics) {
+  document.getElementById("liveWpm").textContent = metrics.wpm;
+  document.getElementById("liveAcc").textContent = `${metrics.accuracy}%`;
+  document.getElementById("liveErrors").textContent = metrics.errors;
+}
+
+async function finishWholeChat(reason) {
+  if (TEST_FINISHED || !CUR_CHAT) return;
+  TEST_FINISHED = true;
+  if (TEST_TIMER_ID) clearInterval(TEST_TIMER_ID);
+  TEST_TIMER_ID = null;
   const input = document.getElementById("typeInput");
   input.disabled = true;
-  const averageWpm = Number((TURN_STATS.reduce((sum, item) => sum + item.wpm, 0) / TURN_STATS.length).toFixed(1));
-  const averageAccuracy = Number((TURN_STATS.reduce((sum, item) => sum + item.accuracy, 0) / TURN_STATS.length).toFixed(1));
+  const attempts = CUR_CHAT.turns.map((turn, index) => ({
+    target: turn.target,
+    typed: TURN_STATS[index]?.typed || (index === TURN_I ? input.value : "")
+  }));
+  const elapsedSeconds = TEST_STARTED_AT
+    ? Math.max(1, Math.min(TEST_DURATION_SECONDS, Math.ceil((Date.now() - TEST_STARTED_AT) / 1000)))
+    : 0;
+  const metrics = calculateTestMetrics(attempts, elapsedSeconds);
+  showLiveMetrics(metrics);
+  const averageWpm = metrics.wpm;
+  const averageAccuracy = metrics.accuracy;
+  const typingErrors = metrics.errors;
   const targetWpm = Number(STATE.user.target_wpm) || 40;
   const score = dailyScore(averageWpm, averageAccuracy, targetWpm);
   const prompt = document.getElementById("promptBar");
   prompt.dir = "ltr";
-  prompt.textContent = `Chat completed — Avg ${averageWpm} WPM | Accuracy ${averageAccuracy}% | Score ${score}. Saving…`;
-  const user = STATE.user;
-  const row = {
-    scenario_id: CUR_CHAT.id, department: CUR_CHAT.dept,
-    wpm: averageWpm, accuracy: averageAccuracy
-  };
+  const summary = `Test ${reason} — ${averageWpm} WPM | ${averageAccuracy}% accuracy | ${typingErrors} errors`;
+  document.getElementById("testStatus").textContent = "Test finished";
+  document.getElementById("startTestBtn").textContent = "Test finished";
+  document.getElementById("startTestBtn").disabled = true;
+  prompt.textContent = summary;
+  if (TEST_VIEW_MODE && STATE.mode === "staff") {
+    prompt.textContent += ` | Preview score ${score}. This run was not saved.`;
+    return;
+  }
+  if (STATE.mode !== "trainee") {
+    prompt.textContent += " | Preview only — not saved.";
+    return;
+  }
   try {
-    const saved = await apiRequest("save-result", row);
+    prompt.textContent += " | Saving…";
+    const saved = await apiRequest("save-result", {
+      scenario_id: CUR_CHAT.id, department: CUR_CHAT.dept,
+      wpm: averageWpm, accuracy: averageAccuracy, typing_errors: typingErrors,
+      duration_seconds: elapsedSeconds, timer_minutes: TEST_DURATION_SECONDS / 60
+    });
     document.getElementById("myDailyScore").textContent = saved.daily_score ?? score;
-    prompt.textContent += " Saved.";
-    if (STATE.mode === "staff") {
-      await loadStaffPortal();
-    } else {
-      STATE.myHistory = saved.history || [];
-      renderMyHistory(STATE.myHistory);
-    }
+    prompt.textContent = `${summary} | Score ${score}. Saved.`;
+    STATE.myHistory = saved.history || [];
+    renderMyHistory(STATE.myHistory);
   } catch (error) {
     prompt.textContent = `Chat completed, but saving failed: ${error.message}`;
   }
 }
 
 function calcAccuracy(target, typed) {
-  if (!typed.length) return 100;
+  if (!typed.length) return 0;
   let matches = 0;
   for (let index = 0; index < Math.min(target.length, typed.length); index++) {
     if (target[index] === typed[index]) matches++;
@@ -376,9 +514,18 @@ function refreshStaffViews() {
     STATE.rooms.map(room => `<option value="${escapeHtml(room.room_code)}">${escapeHtml(room.team_name)} (${escapeHtml(room.room_code)})</option>`).join("");
   document.getElementById("trRoomFilter").innerHTML = roomOptions;
   document.getElementById("scRoomFilter").innerHTML = roomOptions;
-  if (STATE.user.role === "admin") {
+  if (isPrivilegedRoleFrontend(STATE.user.role)) {
     document.getElementById("rmTrainer").innerHTML = STATE.staff.filter(item => item.role === "trainer")
       .map(item => `<option value="${escapeHtml(item.staff_id)}">${escapeHtml(item.name)} (${escapeHtml(item.department)})</option>`).join("");
+    const roleSelect = document.getElementById("stRole");
+    if (STATE.user.is_primary_admin) {
+      roleSelect.innerHTML = '<option value="trainer">Trainer</option><option value="site_manager">Site Manager (Super)</option><option value="admin">Co-Admin</option>';
+      roleSelect.disabled = false;
+    } else {
+      roleSelect.innerHTML = '<option value="trainer">Trainer</option>';
+      roleSelect.value = "trainer";
+      roleSelect.disabled = true;
+    }
     renderStaffTable();
   } else if (STATE.user.department !== "ALL") {
     document.getElementById("rmDept").value = STATE.user.department;
@@ -421,7 +568,7 @@ function renderRoomsTable() {
 async function editRoomSettings(roomCode) {
   const room = STATE.rooms.find(item => item.room_code === roomCode);
   if (!room) return;
-  if (STATE.user.role !== "admin" && room.trainer_id !== STATE.user.staff_id) {
+  if (!isPrivilegedRoleFrontend(STATE.user.role) && room.trainer_id !== STATE.user.staff_id) {
     return showError("You can only edit your own rooms.");
   }
   const teamName = prompt("Team / batch name:", room.team_name);
@@ -432,7 +579,7 @@ async function editRoomSettings(roomCode) {
     team_name: teamName.trim(),
     target_wpm: Number(targetWpm) || 40
   };
-  if (STATE.user.role === "admin") {
+  if (isPrivilegedRoleFrontend(STATE.user.role)) {
     const department = prompt("Department (Customer Care or Universal):", room.department);
     if (department === null) return;
     if (!["Customer Care", "Universal"].includes(department)) return showError("Choose a valid department.");
@@ -474,7 +621,7 @@ async function createRoom() {
       room_code: codeInput || `RM-${Math.floor(1000 + Math.random() * 9000)}`,
       team_name: teamName,
       department: document.getElementById("rmDept").value,
-      trainer_id: STATE.user.role === "admin" ? document.getElementById("rmTrainer").value : undefined,
+      trainer_id: isPrivilegedRoleFrontend(STATE.user.role) ? document.getElementById("rmTrainer").value : undefined,
       target_wpm: Number(document.getElementById("rmWpm").value) || 40,
       active: true
     };
@@ -494,38 +641,91 @@ function renderTraineesTable() {
   body.replaceChildren();
   for (const trainee of trainees) {
     const row = document.createElement("tr");
-    const values = [
-      `<b>${escapeHtml(trainee.full_name)}</b>`,
-      `${escapeHtml(trainee.team_name)} (${escapeHtml(trainee.room_code)})`,
-      departmentBadge(trainee.department),
-      trainee.work_email ? escapeHtml(trainee.work_email) : "",
-      escapeHtml(trainee.joined_at || "")
-    ];
-    for (const value of values) {
-      const cell = document.createElement("td");
-      cell.innerHTML = value;
-      row.append(cell);
-    }
-    if (!trainee.work_email) {
-      const emailCell = row.cells[3];
-      const button = document.createElement("button");
-      button.className = "btn btn-outline btn-sm";
-      button.textContent = "+ Link Work Email";
-      button.addEventListener("click", () => promptEmail(trainee));
-      emailCell.replaceChildren(button);
+    row.innerHTML = `<td><span class="code-pill">#${escapeHtml(trainee.user_number)}</span></td>
+      <td><b>${escapeHtml(trainee.full_name)}</b></td>
+      <td>${escapeHtml(trainee.team_name)} (${escapeHtml(trainee.room_code)})</td>
+      <td>${departmentBadge(trainee.department)}</td>
+      <td>${escapeHtml(trainee.work_email || "—")}</td>
+      <td>${escapeHtml(trainee.phone_number || "—")}</td>
+      <td>${trainee.talabat_email ? escapeHtml(trainee.talabat_email) : '<span class="badge badge-restricted">Not Created Yet</span>'}</td>
+      <td>${statusBadges(trainee)}</td>
+      <td>${escapeHtml(trainee.joined_at || "")}</td><td></td>`;
+    const controls = row.cells[9];
+    controls.append(makeActionButton("Edit contacts", "btn btn-outline btn-sm", () => editTraineeContact(trainee)));
+    if (isPrivilegedRoleFrontend(STATE.user.role)) {
+      controls.append(document.createTextNode(" "));
+      controls.append(makeActionButton("User #", "btn btn-outline btn-sm",
+        () => assignUserNumber("trainee", trainee.trainee_id, trainee.user_number)));
+      controls.append(document.createTextNode(" "));
+      controls.append(makeActionButton(trainee.active ? "Deactivate" : "Activate", "btn btn-outline btn-sm",
+        () => updateManagedUser("trainee", trainee.trainee_id, { active: !trainee.active })));
+      controls.append(document.createTextNode(" "));
+      controls.append(makeActionButton(trainee.access_restricted ? "Restore access" : "Restrict", "btn btn-outline btn-sm",
+        () => updateManagedUser("trainee", trainee.trainee_id, { access_restricted: !trainee.access_restricted })));
     }
     body.append(row);
   }
-  if (!trainees.length) body.innerHTML = '<tr><td colspan="5">No trainees have joined these rooms yet.</td></tr>';
+  if (!trainees.length) body.innerHTML = '<tr><td colspan="10">No trainees have joined these rooms yet.</td></tr>';
 }
 
-async function promptEmail(trainee) {
-  const email = prompt("Enter trainee work email:");
-  if (email === null) return;
+function makeActionButton(label, className, handler) {
+  const button = document.createElement("button");
+  button.className = className;
+  button.textContent = label;
+  button.addEventListener("click", handler);
+  return button;
+}
+
+function statusBadges(account) {
+  const status = account.active
+    ? '<span class="badge badge-active">Active</span>'
+    : '<span class="badge badge-inactive">Inactive</span>';
+  const restricted = account.access_restricted
+    ? ' <span class="badge badge-restricted">Restricted</span>' : "";
+  return status + restricted;
+}
+
+async function editTraineeContact(trainee) {
+  const workEmail = prompt("Personal / Work Email:", trainee.work_email || "");
+  if (workEmail === null) return;
+  const phoneNumber = prompt("Phone Number:", trainee.phone_number || "");
+  if (phoneNumber === null) return;
+  const talabatEmail = prompt("Talabat Email (leave blank if not created yet):", trainee.talabat_email || "");
+  if (talabatEmail === null) return;
   try {
-    await apiRequest("update-trainee-email", {
-      trainee_id: trainee.trainee_id, work_email: email.trim().toLowerCase()
+    await apiRequest("update-trainee-contact", {
+      trainee_id: trainee.trainee_id,
+      work_email: workEmail.trim().toLowerCase(),
+      phone_number: phoneNumber.trim(),
+      talabat_email: talabatEmail.trim().toLowerCase()
     });
+    await loadStaffPortal();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+async function updateMyTalabatEmail() {
+  const email = document.getElementById("myTalabatEmail").value.trim();
+  try {
+    await apiRequest("update-own-contact", { talabat_email: email });
+    await loadStaffPortal();
+  } catch (error) {
+    showError(error);
+  }
+}
+
+async function assignUserNumber(userType, userId, currentNumber) {
+  const input = prompt("Assign a unique User Number:", String(currentNumber || ""));
+  if (input === null) return;
+  const userNumber = Number(input);
+  if (!Number.isInteger(userNumber) || userNumber < 1) return showError("User Number must be a positive whole number.");
+  await updateManagedUser(userType, userId, { user_number: userNumber });
+}
+
+async function updateManagedUser(userType, userId, changes) {
+  try {
+    await apiRequest("update-user-status", { user_type: userType, target_id: userId, ...changes });
     await loadStaffPortal();
   } catch (error) {
     showError(error);
@@ -594,11 +794,29 @@ function csvCell(value) {
 }
 
 function renderStaffTable() {
-  document.getElementById("tblStaff").innerHTML = STATE.staff.map(item => `<tr>
-    <td><code>${escapeHtml(item.staff_id)}</code></td><td>${escapeHtml(item.name)}</td>
-    <td>${escapeHtml(item.role.toUpperCase())}</td><td>${departmentBadge(item.department)}</td>
-    <td><span class="code-pill">${escapeHtml(item.staff_code)}</span></td>
-    <td><button class="btn btn-outline btn-sm" onclick="editStaff('${escapeHtml(item.staff_id)}')">Edit</button></td></tr>`).join("");
+  const body = document.getElementById("tblStaff");
+  body.replaceChildren();
+  for (const member of STATE.staff) {
+    const row = document.createElement("tr");
+    row.innerHTML = `<td><span class="code-pill">#${escapeHtml(member.user_number)}</span></td>
+      <td>${escapeHtml(member.name)}</td>
+      <td>${escapeHtml(roleLabel(member.role))}</td>
+      <td>${departmentBadge(member.department)}</td>
+      <td>${statusBadges(member)}</td>
+      <td><span class="badge badge-restricted">Hidden</span></td><td></td>`;
+    const actions = row.cells[6];
+    actions.append(makeActionButton("Edit", "btn btn-outline btn-sm", () => editStaff(member.staff_id)));
+    actions.append(document.createTextNode(" "));
+    actions.append(makeActionButton("User #", "btn btn-outline btn-sm",
+      () => assignUserNumber("staff", member.staff_id, member.user_number)));
+    actions.append(document.createTextNode(" "));
+    actions.append(makeActionButton(member.active ? "Deactivate" : "Activate", "btn btn-outline btn-sm",
+      () => updateManagedUser("staff", member.staff_id, { active: !member.active })));
+    actions.append(document.createTextNode(" "));
+    actions.append(makeActionButton(member.access_restricted ? "Restore access" : "Restrict", "btn btn-outline btn-sm",
+      () => updateManagedUser("staff", member.staff_id, { access_restricted: !member.access_restricted })));
+    body.append(row);
+  }
 }
 
 function editStaff(staffId) {
@@ -608,25 +826,44 @@ function editStaff(staffId) {
   document.getElementById("stName").value = member.name;
   document.getElementById("stRole").value = member.role;
   document.getElementById("stDept").value = member.department;
-  document.getElementById("stCode").value = member.staff_code;
+  document.getElementById("stCode").value = "";
+  document.getElementById("stUserNumber").value = member.user_number || "";
+  document.getElementById("stNumberWrap").classList.remove("hidden");
+}
+
+function clearStaffForm() {
+  document.getElementById("stId").value = "";
+  document.getElementById("stName").value = "";
+  document.getElementById("stRole").value = "trainer";
+  document.getElementById("stDept").value = "Customer Care";
+  document.getElementById("stCode").value = "";
+  document.getElementById("stUserNumber").value = "";
+  document.getElementById("stNumberWrap").classList.add("hidden");
 }
 
 async function saveStaff() {
-  if (STATE.user.role !== "admin") return showError("Only admins can manage trainers.");
+  if (!isPrivilegedRoleFrontend(STATE.user.role)) return showError("Only admins and site managers can manage trainers.");
   try {
     const staffId = document.getElementById("stId").value;
+    const current = STATE.staff.find(item => item.staff_id === staffId);
     const payload = {
       name: document.getElementById("stName").value.trim(),
       role: document.getElementById("stRole").value,
       department: document.getElementById("stDept").value,
-      staff_code: document.getElementById("stCode").value.trim(),
+      staff_code: document.getElementById("stCode").value.trim() || undefined,
       active: true
     };
-    if (!payload.name || !payload.staff_code) throw new Error("Trainer name and staff code are required.");
+    if (!payload.name || (!staffId && !payload.staff_code)) {
+      throw new Error("Name and a unique Staff Login Code are required for new users.");
+    }
     await apiRequest("save-staff", { staff_id: staffId || undefined, ...payload });
-    document.getElementById("stId").value = "";
-    document.getElementById("stName").value = "";
-    document.getElementById("stCode").value = "";
+    const assignedNumber = document.getElementById("stUserNumber").value.trim();
+    if (staffId && assignedNumber && Number(assignedNumber) !== Number(current?.user_number)) {
+      await apiRequest("update-user-status", {
+        user_type: "staff", target_id: staffId, user_number: Number(assignedNumber)
+      });
+    }
+    clearStaffForm();
     await loadStaffPortal();
   } catch (error) {
     showError(error);
