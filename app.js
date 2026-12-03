@@ -16,6 +16,8 @@ let TEST_DEADLINE = null;
 let TEST_DURATION_SECONDS = 120;
 let TEST_TIMER_ID = null;
 let TEST_FINISHED = false;
+let SCENARIO_SESSION_ID = "";
+let SUBMITTING_TURN = false;
 
 window.addEventListener("DOMContentLoaded", async () => {
   localStorage.removeItem("tlb_trainee_nid");
@@ -28,6 +30,13 @@ window.addEventListener("DOMContentLoaded", async () => {
   document.getElementById("typeInput").addEventListener("input", onTypeLive);
   document.getElementById("typeInput").addEventListener("keydown", onKeyCheck);
   document.getElementById("testDuration").addEventListener("change", updateTimerDisplay);
+  document.getElementById("typeInput").addEventListener("paste", event => event.preventDefault());
+  document.getElementById("typeInput").addEventListener("contextmenu", event => event.preventDefault());
+  document.getElementById("chatBox").addEventListener("contextmenu", event => event.preventDefault());
+  document.getElementById("promptBar").addEventListener("contextmenu", event => event.preventDefault());
+  document.addEventListener("copy", event => event.preventDefault());
+  document.addEventListener("cut", event => event.preventDefault());
+  document.addEventListener("dragstart", event => event.preventDefault());
   document.getElementById("tNationalId").addEventListener("keydown", e => {
     if (e.key === "Enter") enterAsTrainee();
   });
@@ -272,6 +281,8 @@ function pickRandomScenario() {
   TEST_STARTED_AT = null;
   TEST_DEADLINE = null;
   TEST_FINISHED = false;
+  SCENARIO_SESSION_ID = "";
+  SUBMITTING_TURN = false;
   TEST_DURATION_SECONDS = Number(document.getElementById("testDuration").value) * 60;
   document.getElementById("testDuration").disabled = false;
   document.getElementById("startTestBtn").disabled = false;
@@ -312,19 +323,30 @@ function loadTurnUI() {
   if (!input.disabled) input.focus();
 }
 
-function startTypingTest() {
+async function startTypingTest() {
   if (!CUR_CHAT || TEST_FINISHED || TEST_STARTED_AT) return;
   TEST_DURATION_SECONDS = Number(document.getElementById("testDuration").value) * 60;
-  TEST_STARTED_AT = Date.now();
-  TEST_DEADLINE = TEST_STARTED_AT + TEST_DURATION_SECONDS * 1000;
-  document.getElementById("typeInput").disabled = false;
-  document.getElementById("testDuration").disabled = true;
-  document.getElementById("startTestBtn").disabled = true;
-  document.getElementById("testStatus").textContent = "Test in progress";
-  showLiveMetrics({ wpm: 0, accuracy: 0, errors: 0 });
-  updateTimerDisplay();
-  TEST_TIMER_ID = setInterval(updateTimerDisplay, 250);
-  document.getElementById("typeInput").focus();
+  const button = document.getElementById("startTestBtn");
+  setBusy(button, true, "Starting…");
+  try {
+    const session = await apiRequest("start-scenario-session", {
+      scenario_id: CUR_CHAT.id,
+      duration_seconds: TEST_DURATION_SECONDS
+    });
+    SCENARIO_SESSION_ID = session.session_id;
+    TEST_STARTED_AT = Date.parse(session.started_at);
+    TEST_DEADLINE = Date.parse(session.expires_at);
+    document.getElementById("typeInput").disabled = false;
+    document.getElementById("testDuration").disabled = true;
+    document.getElementById("testStatus").textContent = "Test in progress";
+    showLiveMetrics({ wpm: 0, accuracy: 0, errors: 0 });
+    updateTimerDisplay();
+    TEST_TIMER_ID = setInterval(updateTimerDisplay, 250);
+    document.getElementById("typeInput").focus();
+  } catch (error) {
+    setBusy(button, false, "Start test");
+    showError(error);
+  }
 }
 
 function updateTimerDisplay() {
@@ -356,10 +378,11 @@ function onTypeLive() {
   if (!CUR_CHAT || TEST_FINISHED || !TEST_STARTED_AT) return;
   const typed = document.getElementById("typeInput").value;
   renderPromptHighlight(typed);
-  const attempts = [...TURN_STATS];
-  if (TURN_I < CUR_CHAT.turns.length) attempts.push({ target: CUR_CHAT.turns[TURN_I].target, typed });
-  const metrics = calculateTestMetrics(attempts, (Date.now() - TEST_STARTED_AT) / 1000);
-  showLiveMetrics(metrics);
+  showLiveMetrics({
+    wpm: 0,
+    accuracy: calcAccuracy(CUR_CHAT.turns[TURN_I].target, typed),
+    errors: countTypingErrors(CUR_CHAT.turns[TURN_I].target, typed)
+  });
 }
 
 function onKeyCheck(event) {
@@ -369,54 +392,60 @@ function onKeyCheck(event) {
   }
 }
 
-function submitTurnLocal() {
-  if (!CUR_CHAT || TURN_I >= CUR_CHAT.turns.length || TEST_FINISHED || !TEST_STARTED_AT) return;
+async function submitTurnLocal() {
+  if (!CUR_CHAT || TURN_I >= CUR_CHAT.turns.length || TEST_FINISHED || !TEST_STARTED_AT || SUBMITTING_TURN) return;
   const input = document.getElementById("typeInput");
   const typed = input.value;
   if (!typed.trim()) return;
   const target = CUR_CHAT.turns[TURN_I].target;
-  const metrics = calculateTestMetrics([...TURN_STATS, { typed, target }], (Date.now() - TEST_STARTED_AT) / 1000);
-  const wpm = metrics.wpm;
   const accuracy = calcAccuracy(target, typed);
-  TURN_STATS.push({ typed, target });
-  addChatBubble("out", `${typed}  [${wpm} WPM | ${accuracy}%]`);
-  input.value = "";
-  TURN_I++;
-  loadTurnUI();
-}
-
-function calculateTestMetrics(attempts, elapsedSeconds) {
-  let characters = 0;
-  let targetCharacters = 0;
-  let correctCharacters = 0;
-  let errors = 0;
-  for (const attempt of attempts) {
-    const target = attempt.target || "";
-    const typed = attempt.typed || "";
-    characters += typed.length;
-    targetCharacters += target.length;
-    const compareLength = Math.max(target.length, typed.length);
-    let correct = 0;
-    for (let index = 0; index < Math.min(target.length, typed.length); index++) {
-      if (target[index] === typed[index]) correct++;
+  SUBMITTING_TURN = true;
+  input.disabled = true;
+  try {
+    const turnIndex = TURN_I + 1;
+    const result = await apiRequest("submit-scenario-turn", {
+      session_id: SCENARIO_SESSION_ID,
+      scenario_id: CUR_CHAT.id,
+      turn_index: turnIndex
+    });
+    TURN_STATS.push({ typed, target });
+    addChatBubble("out", typed);
+    input.value = "";
+    TURN_I++;
+    showLiveMetrics({
+      wpm: 0,
+      accuracy,
+      errors: countTypingErrors(target, typed)
+    });
+    if (result.completed) {
+      await finishWholeChat("completed");
+    } else {
+      loadTurnUI();
     }
-    correctCharacters += correct;
-    errors += compareLength - correct;
+  } catch (error) {
+    showError(error);
+    input.disabled = false;
+  } finally {
+    SUBMITTING_TURN = false;
   }
-  const denominator = Math.max(targetCharacters, characters, 1);
-  const minutes = Math.max(elapsedSeconds / 60, 1 / 60);
-  return {
-    characters,
-    errors,
-    wpm: Number(((characters / 5) / minutes).toFixed(1)),
-    accuracy: Number(((correctCharacters / denominator) * 100).toFixed(1))
-  };
 }
 
 function showLiveMetrics(metrics) {
-  document.getElementById("liveWpm").textContent = metrics.wpm;
-  document.getElementById("liveAcc").textContent = `${metrics.accuracy}%`;
-  document.getElementById("liveErrors").textContent = metrics.errors;
+  const liveTurn = document.getElementById("liveTurn");
+  const liveAcc = document.getElementById("liveAcc");
+  const liveErrors = document.getElementById("liveErrors");
+  if (liveTurn) liveTurn.textContent = `${Math.min(TURN_I + 1, CUR_CHAT?.turns?.length || 4)} / ${CUR_CHAT?.turns?.length || 4}`;
+  if (liveAcc) liveAcc.textContent = `${metrics.accuracy}%`;
+  if (liveErrors) liveErrors.textContent = metrics.errors;
+}
+
+function countTypingErrors(target, typed) {
+  let errors = 0;
+  const compareLength = Math.max(target.length, typed.length);
+  for (let index = 0; index < compareLength; index++) {
+    if (target[index] !== typed[index]) errors++;
+  }
+  return errors;
 }
 
 async function finishWholeChat(reason) {
@@ -426,29 +455,23 @@ async function finishWholeChat(reason) {
   TEST_TIMER_ID = null;
   const input = document.getElementById("typeInput");
   input.disabled = true;
-  const attempts = CUR_CHAT.turns.map((turn, index) => ({
-    target: turn.target,
-    typed: TURN_STATS[index]?.typed || (index === TURN_I ? input.value : "")
-  }));
   const elapsedSeconds = TEST_STARTED_AT
     ? Math.max(1, Math.min(TEST_DURATION_SECONDS, Math.ceil((Date.now() - TEST_STARTED_AT) / 1000)))
     : 0;
-  const metrics = calculateTestMetrics(attempts, elapsedSeconds);
-  showLiveMetrics(metrics);
-  const averageWpm = metrics.wpm;
-  const averageAccuracy = metrics.accuracy;
-  const typingErrors = metrics.errors;
-  const targetWpm = Number(STATE.user.target_wpm) || 40;
-  const score = dailyScore(averageWpm, averageAccuracy, targetWpm);
+  const lastTarget = CUR_CHAT.turns[Math.max(0, TURN_I)]?.target || "";
+  const averageAccuracy = TURN_STATS.length
+    ? Number((TURN_STATS.reduce((sum, item) => sum + calcAccuracy(item.target, item.typed), 0) / TURN_STATS.length).toFixed(1))
+    : 0;
+  const typingErrors = TURN_STATS.reduce((sum, item) => sum + countTypingErrors(item.target, item.typed), 0);
   const prompt = document.getElementById("promptBar");
   prompt.dir = "ltr";
-  const summary = `Test ${reason} — ${averageWpm} WPM | ${averageAccuracy}% accuracy | ${typingErrors} errors`;
+  const summary = `Scenario ${reason} — ${TURN_I} of 4 turns | ${averageAccuracy}% response accuracy | ${typingErrors} character differences`;
   document.getElementById("testStatus").textContent = "Test finished";
   document.getElementById("startTestBtn").textContent = "Test finished";
   document.getElementById("startTestBtn").disabled = true;
   prompt.textContent = summary;
   if (TEST_VIEW_MODE && STATE.mode === "staff") {
-    prompt.textContent += ` | Preview score ${score}. This run was not saved.`;
+    prompt.textContent += " | QA preview. This run was not saved.";
     return;
   }
   if (STATE.mode !== "trainee") {
@@ -457,14 +480,20 @@ async function finishWholeChat(reason) {
   }
   try {
     prompt.textContent += " | Saving…";
-    const saved = await apiRequest("save-result", {
+    const completed = await apiRequest("complete-scenario-session", {
+      session_id: SCENARIO_SESSION_ID,
       scenario_id: CUR_CHAT.id, department: CUR_CHAT.dept,
-      wpm: averageWpm, accuracy: averageAccuracy, typing_errors: typingErrors,
-      duration_seconds: elapsedSeconds, timer_minutes: TEST_DURATION_SECONDS / 60
+      outcome: reason,
+      duration_seconds: elapsedSeconds,
+      timer_minutes: TEST_DURATION_SECONDS / 60,
+      accuracy: averageAccuracy,
+      typing_errors: typingErrors
     });
-    document.getElementById("myDailyScore").textContent = saved.daily_score ?? score;
-    prompt.textContent = `${summary} | Score ${score}. Saved.`;
-    STATE.myHistory = saved.history || [];
+    document.getElementById("myDailyScore").textContent = completed.daily_score ?? "-";
+    prompt.textContent = completed.anomalous_reason
+      ? `${summary} | Recorded with review flag: ${completed.anomalous_reason}.`
+      : `${summary} | Saved.`;
+    STATE.myHistory = completed.history || [];
     renderMyHistory(STATE.myHistory);
   } catch (error) {
     prompt.textContent = `Chat completed, but saving failed: ${error.message}`;

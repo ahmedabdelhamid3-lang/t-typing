@@ -79,6 +79,11 @@
       background: #0f172a; color: #fff; padding: 14px 16px; border-radius: 10px;
       margin: 12px 0; font-size: 15px; line-height: 1.6; user-select: none;
     }
+    .chat-box, .prompt-bar, .msg {
+      user-select: none;
+      -webkit-user-select: none;
+      -webkit-touch-callout: none;
+    }
     .char-ok { color: #4ade80; }
     .char-err { background: #dc2626; color: #fff; border-radius: 2px; }
 

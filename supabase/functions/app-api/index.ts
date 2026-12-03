@@ -141,7 +141,7 @@ function emailValue(value: unknown, name: string, required = false): string {
 }
 
 const traineeFields = "trainee_id,user_number,full_name,room_code,team_name,department,trainer_id,trainer_name,work_email,phone_number,talabat_email,last_talabat_reminder_at,target_wpm,active,access_restricted,joined_at";
-const resultFields = "id,trainee_id,session_date,created_at,full_name,room_code,team_name,department,trainer_id,scenario_id,wpm,accuracy,score,typing_errors,duration_seconds,timer_minutes";
+const resultFields = "id,trainee_id,session_date,created_at,full_name,room_code,team_name,department,trainer_id,scenario_id,wpm,accuracy,score,typing_errors,duration_seconds,timer_minutes,scenario_session_id,completed_turns,verification_status,anomalous_reason";
 const scenarioFields = "id,dept,channel,lang,driver,partner,greeting,turns,created_at";
 
 async function traineeById(db: SupabaseClient, traineeId: string) {
@@ -160,6 +160,139 @@ async function staffById(db: SupabaseClient, staffId: string) {
   }
   if (row.access_restricted) fail(403, "Staff access is restricted. Contact the main admin.");
   return row;
+}
+
+async function startScenarioSession(db: SupabaseClient, user: Record<string, any>, body: Record<string, unknown>) {
+  const scenarioId = text(body.scenario_id, "Scenario", 160);
+  const durationSeconds = finiteNumber(body.duration_seconds, "Duration", 60, 300);
+  if (![60, 120, 180, 300].includes(durationSeconds)) fail(400, "Timer duration must be 1, 2, 3, or 5 minutes.");
+  const now = new Date();
+  const expires = new Date(now.getTime() + durationSeconds * 1000);
+  const inserted = await checked<any>(db.from("scenario_sessions").insert({
+    trainee_id: user.trainee_id,
+    scenario_id: scenarioId,
+    department: user.department,
+    duration_seconds: durationSeconds,
+    started_at: now.toISOString(),
+    expires_at: expires.toISOString(),
+    completed_turns: 0,
+    status: "active"
+  }).select("session_id,started_at,expires_at").single());
+  return inserted;
+}
+
+async function submitScenarioTurn(db: SupabaseClient, user: Record<string, any>, body: Record<string, unknown>) {
+  const sessionId = text(body.session_id, "Session", 64);
+  const scenarioId = text(body.scenario_id, "Scenario", 160);
+  const turnIndex = finiteNumber(body.turn_index, "Turn", 1, 4);
+  const session = await checked<any>(db.from("scenario_sessions").select("*")
+    .eq("session_id", sessionId).eq("trainee_id", user.trainee_id).maybeSingle());
+  if (!session) fail(404, "Scenario session not found.");
+  if (session.scenario_id !== scenarioId) fail(409, "Scenario changed during an active session.");
+  if (session.status !== "active") fail(409, "Scenario session is no longer active.");
+  const now = Date.now();
+  const expires = Date.parse(session.expires_at);
+  if (!Number.isFinite(expires) || now >= expires) {
+    await checked(db.from("scenario_sessions").update({
+      status: "expired", outcome: "time expired",
+      anomalous_reason: "Turn submitted after server expiry",
+      updated_at: new Date().toISOString()
+    }).eq("session_id", sessionId));
+    fail(409, "Scenario timer expired.");
+  }
+  const expectedTurn = Number(session.completed_turns) + 1;
+  if (turnIndex !== expectedTurn) {
+    await checked(db.from("scenario_sessions").update({
+      status: "anomalous",
+      anomalous_reason: `Expected turn ${expectedTurn}, received turn ${turnIndex}`,
+      updated_at: new Date().toISOString()
+    }).eq("session_id", sessionId));
+    fail(409, "Turn sequence is invalid.");
+  }
+  const completedTurns = expectedTurn;
+  const completed = completedTurns === 4;
+  await checked(db.from("scenario_sessions").update({
+    completed_turns: completedTurns,
+    status: completed ? "completed" : "active",
+    outcome: completed ? "completed" : null,
+    updated_at: new Date().toISOString()
+  }).eq("session_id", sessionId));
+  return { completed, completed_turns: completedTurns };
+}
+
+async function completeScenarioSession(db: SupabaseClient, user: Record<string, any>, body: Record<string, unknown>) {
+  const sessionId = text(body.session_id, "Session", 64);
+  const scenarioId = text(body.scenario_id, "Scenario", 160);
+  const outcome = text(body.outcome, "Outcome", 40);
+  const session = await checked<any>(db.from("scenario_sessions").select("*")
+    .eq("session_id", sessionId).eq("trainee_id", user.trainee_id).maybeSingle());
+  if (!session) fail(404, "Scenario session not found.");
+  if (session.scenario_id !== scenarioId) fail(409, "Scenario changed during an active session.");
+  const existingResult = await checked<any>(db.from("results_log").select("id")
+    .eq("scenario_session_id", sessionId).maybeSingle());
+  if (existingResult) {
+    const history = await getTraineeHistory(db, user.trainee_id);
+    return { daily_score: traineeDailySummary(history, user.target_wpm)?.daily_score || 0, history, anomalous_reason: "" };
+  }
+  const now = Date.now();
+  const expires = Date.parse(session.expires_at);
+  const timedOut = now >= expires;
+  const hasFourTurns = Number(session.completed_turns) === 4;
+  let status = "completed";
+  let anomalousReason = "";
+  if (outcome === "time expired" && timedOut) status = "expired";
+  else if (outcome === "completed" && (!hasFourTurns || timedOut)) {
+    status = "anomalous";
+    anomalousReason = !hasFourTurns
+      ? `Completion claimed with ${session.completed_turns} of 4 turns`
+      : "Completion claimed after server expiry";
+  } else if (outcome === "completed" && hasFourTurns) status = "completed";
+  else if (!["completed", "time expired"].includes(outcome)) {
+    status = "anomalous";
+    anomalousReason = "Unknown completion outcome";
+  }
+  await checked(db.from("scenario_sessions").update({
+    status,
+    outcome,
+    anomalous_reason: anomalousReason || null,
+    updated_at: new Date().toISOString()
+  }).eq("session_id", sessionId));
+  if (status === "anomalous" || status === "expired") {
+    return { daily_score: 0, history: await getTraineeHistory(db, user.trainee_id), anomalous_reason: anomalousReason || "Timer expired" };
+  }
+  const wpm = 0;
+  const accuracy = finiteNumber(body.accuracy ?? 0, "Accuracy", 0, 100);
+  const typingErrors = finiteNumber(body.typing_errors ?? 0, "Character differences", 0, 100000);
+  const durationSeconds = finiteNumber(body.duration_seconds ?? 0, "Duration", 0, 86400);
+  const timerMinutes = finiteNumber(body.timer_minutes ?? 0, "Timer duration", 0, 60);
+  const row = {
+    session_date: new Date().toISOString().slice(0, 10),
+    trainee_id: user.trainee_id,
+    full_name: user.full_name,
+    room_code: user.room_code,
+    team_name: user.team_name,
+    department: user.department,
+    trainer_id: user.trainer_id,
+    scenario_id: scenarioId,
+    wpm: wpm,
+    accuracy,
+    typing_errors: typingErrors,
+    duration_seconds: durationSeconds,
+    timer_minutes: timerMinutes,
+    score: accuracy,
+    scenario_session_id: sessionId,
+    completed_turns: 4,
+    verification_status: "verified",
+    anomalous_reason: null
+  };
+  await checked(db.from("results_log").insert(row));
+  const history = await getTraineeHistory(db, user.trainee_id);
+  return { daily_score: traineeDailySummary(history, user.target_wpm)?.daily_score || 0, history, anomalous_reason: "" };
+}
+
+async function getTraineeHistory(db: SupabaseClient, traineeId: string) {
+  return await checked<any[]>(db.from("results_log").select(resultFields)
+    .eq("trainee_id", traineeId).order("created_at", { ascending: false }).limit(500));
 }
 
 function isPrivilegedRole(role: unknown): boolean {
@@ -339,6 +472,7 @@ function assertRole(user: Record<string, any>, role: string) {
 }
 
 async function saveResult(db: SupabaseClient, user: Record<string, any>, type: string, body: Record<string, unknown>) {
+  fail(410, "Direct result saving is disabled. Complete a server-verified scenario session.");
   if (type !== "trainee") fail(403, "Only trainee training sessions are included in batch results.");
   const wpm = finiteNumber(body.wpm, "WPM", 0, 1000);
   const accuracy = finiteNumber(body.accuracy, "Accuracy", 0, 100);
@@ -418,6 +552,18 @@ async function handleAction(request: Request, body: Record<string, unknown>) {
 
   const { claims, user } = await authorize(adminDb, request);
   if (action === "bootstrap") return await loadState(adminDb, claims);
+  if (action === "start-scenario-session") {
+    if (claims.type !== "trainee") fail(403, "Trainee session required.");
+    return await startScenarioSession(adminDb, user, body);
+  }
+  if (action === "submit-scenario-turn") {
+    if (claims.type !== "trainee") fail(403, "Trainee session required.");
+    return await submitScenarioTurn(adminDb, user, body);
+  }
+  if (action === "complete-scenario-session") {
+    if (claims.type !== "trainee") fail(403, "Trainee session required.");
+    return await completeScenarioSession(adminDb, user, body);
+  }
   if (action === "save-result") return await saveResult(adminDb, user, String(claims.type), body);
 
   if (action === "create-room" || action === "update-room") {

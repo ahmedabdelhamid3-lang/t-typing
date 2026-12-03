@@ -162,6 +162,34 @@ alter table public.results_log
   add column if not exists duration_seconds integer not null default 0,
   add column if not exists timer_minutes integer not null default 0;
 
+alter table public.results_log
+  add column if not exists scenario_session_id uuid,
+  add column if not exists completed_turns integer not null default 0,
+  add column if not exists verification_status text not null default 'unknown',
+  add column if not exists anomalous_reason text;
+
+create table if not exists public.scenario_sessions (
+  session_id uuid primary key default gen_random_uuid(),
+  trainee_id uuid not null references public.trainees(trainee_id) on delete cascade,
+  scenario_id text not null,
+  department text not null,
+  duration_seconds integer not null check (duration_seconds in (60, 120, 180, 300)),
+  started_at timestamptz,
+  expires_at timestamptz,
+  completed_turns integer not null default 0 check (completed_turns between 0 and 4),
+  status text not null default 'created' check (status in ('created', 'active', 'completed', 'expired', 'abandoned', 'anomalous')),
+  outcome text,
+  anomalous_reason text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create unique index if not exists scenario_sessions_active_trainee_uidx
+  on public.scenario_sessions (trainee_id, scenario_id)
+  where status in ('created', 'active');
+create index if not exists scenario_sessions_trainee_created_idx
+  on public.scenario_sessions (trainee_id, created_at desc);
+
 create or replace function public.set_app_user_number(
   p_user_type text,
   p_user_id text,
@@ -230,16 +258,18 @@ alter table public.trainees enable row level security;
 alter table public.custom_scenarios enable row level security;
 alter table public.results_log enable row level security;
 alter table public.app_login_attempts enable row level security;
+alter table public.scenario_sessions enable row level security;
 
 revoke all on public.staff, public.batch_rooms, public.trainees,
   public.custom_scenarios, public.results_log, public.app_login_attempts
 from anon, authenticated;
+revoke all on public.scenario_sessions from anon, authenticated;
 revoke all on sequence public.app_user_number_seq from public, anon, authenticated;
 
 grant usage on schema public to service_role;
 grant select, insert, update, delete on public.staff, public.batch_rooms,
   public.trainees, public.custom_scenarios, public.results_log,
-  public.app_login_attempts
+  public.app_login_attempts, public.scenario_sessions
 to service_role;
 grant usage, select, update on all sequences in schema public to service_role;
 
