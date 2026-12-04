@@ -139,12 +139,12 @@ test('genuine "time expired" is saved as a partial expired result with the real 
   const world = makeWorld();
   const id = await begin(world, 60);
   await playTurns(world, id, 2, 10_000);
-  world.clock.now += 60_000;
+  world.clock.now = Date.parse(world.sessions.get(id)!.expires_at);
   const { result } = await completeSession(world.deps, trainee, { session_id: id, scenario_id: scenario.id, outcome: "time expired" });
   assert.equal(result!.verification_status, "expired");
   assert.equal(result!.completed_turns, 2);
   assert.equal(result!.score, 50); // 100% accuracy x 2/4 turns
-  assert.equal(result!.duration_seconds, 60); // clamped to the session length
+  assert.equal(result!.duration_seconds, 240); // four one-minute turns
 });
 
 test("out-of-order turn closes the session as anomalous and persists it", async () => {
@@ -162,7 +162,7 @@ test("late turn after server expiry is rejected and the session is saved as expi
   const world = makeWorld();
   const id = await begin(world, 60);
   await playTurns(world, id, 1, 10_000);
-  world.clock.now += 70_000;
+  world.clock.now = Date.parse(world.sessions.get(id)!.expires_at) + 1;
   const error = await rejection(submitTurn(world.deps, trainee, {
     session_id: id, scenario_id: scenario.id, turn_index: 2, typed: targets[1]
   }));
@@ -182,7 +182,7 @@ test("double complete is idempotent after a normal finish and rejected after exp
 
   const second = makeWorld();
   const expiredId = await begin(second, 60);
-  second.clock.now += 61_000;
+  second.clock.now = Date.parse(second.sessions.get(expiredId)!.expires_at);
   await completeSession(second.deps, trainee, { session_id: expiredId, scenario_id: scenario.id, outcome: "time expired" });
   const error = await rejection(completeSession(second.deps, trainee, { session_id: expiredId, scenario_id: scenario.id, outcome: "time expired" }));
   assert.equal(error.status, 409);
@@ -241,9 +241,95 @@ test("sweeper persists genuine timeouts even if the client never calls complete"
   const world = makeWorld();
   const id = await begin(world, 60);
   await playTurns(world, id, 1, 10_000);
-  world.clock.now += 120_000;
+  world.clock.now = Date.parse(world.sessions.get(id)!.expires_at) + 1;
   await sweepExpired(world.deps, trainee);
   assert.equal(world.results.get(id)!.verification_status, "expired");
+});
+
+test("an expired turn is recorded as a zero-accuracy skip and the following turn can finish", async () => {
+  const world = makeWorld();
+  const id = await begin(world, 60);
+  world.clock.now += 60_000;
+  const skipped = await submitTurn(world.deps, trainee, {
+    session_id: id, scenario_id: scenario.id, turn_index: 1, typed: "", timed_out: true
+  });
+  assert.equal((skipped as any).completed, false);
+  assert.equal((skipped as any).timed_out, true);
+  assert.equal(world.turns[0].accuracy, 0);
+  assert.equal(world.turns[0].edit_distance, targets[0].length);
+  world.clock.now += 20_000;
+  const next = await submitTurn(world.deps, trainee, {
+    session_id: id, scenario_id: scenario.id, turn_index: 2, typed: targets[1]
+  });
+  assert.equal((next as any).completed, false);
+  assert.equal(world.sessions.get(id)!.completed_turns, 2);
+  assert.equal(world.results.size, 0);
+});
+
+test("a reply arriving after its turn deadline is discarded without closing the session", async () => {
+  const world = makeWorld();
+  const id = await begin(world, 60);
+  world.clock.now += 60_001;
+  const response = await submitTurn(world.deps, trainee, {
+    session_id: id, scenario_id: scenario.id, turn_index: 1, typed: targets[0]
+  });
+  assert.equal((response as any).timed_out, true);
+  assert.equal(world.turns[0].typed_text, "");
+  assert.equal(world.sessions.get(id)!.status, "active");
+  assert.equal(world.sessions.get(id)!.completed_turns, 1);
+});
+
+test("all four turns may complete after a timeout and the result preserves timeout progress", async () => {
+  const world = makeWorld();
+  const id = await begin(world, 60);
+  world.clock.now += 60_000;
+  await submitTurn(world.deps, trainee, {
+    session_id: id, scenario_id: scenario.id, turn_index: 1, typed: "", timed_out: true
+  });
+  for (let index = 2; index <= 4; index++) {
+    world.clock.now += 15_000;
+    var final: any = await submitTurn(world.deps, trainee, {
+      session_id: id, scenario_id: scenario.id, turn_index: index, typed: targets[index - 1]
+    });
+  }
+  assert.equal(final.completed, true);
+  assert.equal(final.result.verification_status, "expired");
+  assert.equal(final.result.completed_turns, 4);
+  assert.equal(final.result.timed_out_turns, 1);
+  assert.equal(final.result.accuracy, 75);
+  assert.equal(final.result.score, 75);
+});
+
+test("daily room test settings override client choices and are snapshotted for the session", async () => {
+  const world = makeWorld();
+  world.deps.getRoomTest = async () => ({
+    test_date: "2026-12-03",
+    scenario_id: scenario.id,
+    language: "EN",
+    timer_seconds: 60,
+    rules: { instructions: "Use the approved reply." }
+  });
+  const started = await startSession(world.deps, trainee, {
+    scenario_id: "CLIENT_CHOICE",
+    duration_seconds: 300
+  });
+  assert.equal(started.turn_duration_seconds, 60);
+  assert.equal(started.scenario_id, scenario.id);
+  const session = world.sessions.get(String(started.session_id))!;
+  assert.equal(session.duration_seconds, 60);
+  assert.equal(session.room_test_date, "2026-12-03");
+  assert.deepEqual(session.rules_snapshot, { instructions: "Use the approved reply." });
+});
+
+test("the room timer overrides a trainee's client-selected duration", async () => {
+  const world = makeWorld();
+  world.deps.getRoomTimer = async () => 180;
+  const started = await startSession(world.deps, trainee, {
+    scenario_id: scenario.id,
+    duration_seconds: 60
+  });
+  assert.equal(started.turn_duration_seconds, 180);
+  assert.equal(world.sessions.get(String(started.session_id))!.duration_seconds, 180);
 });
 
 test("a retried turn is idempotent but different text for the same turn is refused", async () => {

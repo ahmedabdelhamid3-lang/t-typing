@@ -31,6 +31,9 @@ export interface SessionRow {
   status: string;
   outcome?: string | null;
   anomalous_reason?: string | null;
+  room_test_date?: string | null;
+  test_language?: string | null;
+  rules_snapshot?: Record<string, unknown> | null;
 }
 
 export interface TurnRow extends TurnRecord {
@@ -38,6 +41,7 @@ export interface TurnRow extends TurnRecord {
   submitted_at: string;
   typed_text: string;
   edit_distance: number;
+  timed_out?: boolean;
 }
 
 export interface ResultRow {
@@ -48,6 +52,10 @@ export interface ResultRow {
   accuracy: number;
   score: number;
   anomalous_reason: string | null;
+  timed_out_turns?: number;
+  test_language?: string | null;
+  room_test_date?: string | null;
+  rules_snapshot?: Record<string, unknown> | null;
 }
 
 export interface Scenario {
@@ -55,6 +63,14 @@ export interface Scenario {
   dept: string;
   lang?: string;
   turns: { incoming: string; target: string }[];
+}
+
+export interface DailyRoomTest {
+  test_date: string;
+  scenario_id: string;
+  language: string;
+  timer_seconds: number;
+  rules: Record<string, unknown>;
 }
 
 export interface TraineeInfo {
@@ -89,6 +105,8 @@ export interface SessionStore {
 export interface Deps {
   store: SessionStore;
   getScenario(id: string): Promise<Scenario | null>;
+  getRoomTest?(roomCode: string): Promise<DailyRoomTest | null>;
+  getRoomTimer?(roomCode: string): Promise<number | null>;
   now(): number;
 }
 
@@ -123,16 +141,22 @@ export async function finalizeSession(
   if (status === "abandoned" && turns.length === 0) return null;
 
   const accuracy = averageAccuracy(turns);
+  const timedOutTurns = turns.filter(turn => turn.timed_out).length;
   const flags = status === "completed" || status === "expired" ? assessAnomalies(turns) : [];
-  let verification: string = status === "completed" ? (flags.length ? "flagged" : "verified") : status;
-  const reasons = [reason, ...flags].filter(Boolean);
+  let verification: string = status === "completed"
+    ? (timedOutTurns ? "expired" : flags.length ? "flagged" : "verified")
+    : status;
+  const reasons = [timedOutTurns ? `${timedOutTurns} turn(s) timed out` : "", reason, ...flags].filter(Boolean);
   const startedMs = Date.parse(session.started_at);
   const expiresMs = Date.parse(session.expires_at);
-  const endMs = Math.min(nowMs, expiresMs);
+  const lastTurnMs = turns.length >= TURNS_PER_SESSION
+    ? Date.parse(turns[TURNS_PER_SESSION - 1].submitted_at)
+    : nowMs;
+  const endMs = Math.min(lastTurnMs, expiresMs);
   const durationSeconds = Math.max(0, Math.round((endMs - startedMs) / 1000));
   const completedTurns = Math.min(session.completed_turns, TURNS_PER_SESSION);
   const row: ResultRow = {
-    session_date: cairoDate(nowMs),
+    session_date: session.room_test_date || cairoDate(nowMs),
     trainee_id: trainee.trainee_id,
     full_name: trainee.full_name,
     room_code: trainee.room_code,
@@ -148,6 +172,10 @@ export async function finalizeSession(
     score: scoreForStatus(verification, accuracy, completedTurns),
     scenario_session_id: session.session_id,
     completed_turns: completedTurns,
+    timed_out_turns: timedOutTurns,
+    test_language: session.test_language || null,
+    room_test_date: session.room_test_date || null,
+    rules_snapshot: session.rules_snapshot || {},
     verification_status: verification,
     anomalous_reason: reasons.length ? reasons.join("; ") : null
   };
@@ -166,13 +194,18 @@ export async function startSession(deps: Deps, trainee: TraineeInfo, body: Recor
   if (trainee.access_restricted) {
     fail(403, "Your account is restricted: you can sign in and review results but cannot start new sessions. Contact your trainer.");
   }
-  const scenarioId = String(body.scenario_id || "").trim();
-  const duration = Number(body.duration_seconds);
+  const dailyTest = await deps.getRoomTest?.(trainee.room_code) || null;
+  const roomTimer = await deps.getRoomTimer?.(trainee.room_code) || null;
+  const scenarioId = String(dailyTest?.scenario_id || body.scenario_id || "").trim();
+  const duration = Number(dailyTest?.timer_seconds || roomTimer || body.duration_seconds);
   if (!scenarioId || scenarioId.length > 160) fail(400, "Scenario is invalid.");
   if (!ALLOWED_DURATIONS.includes(duration)) fail(400, "Timer duration must be 1, 2, 3, or 5 minutes.");
   const scenario = await deps.getScenario(scenarioId);
   if (!scenario) fail(404, "Scenario does not exist.");
   if (scenario.dept !== trainee.department) fail(403, "This scenario is not assigned to your department.");
+  if (dailyTest && scenario.lang && scenario.lang !== dailyTest.language) {
+    fail(409, "The room's daily language does not match the configured scenario.");
+  }
 
   const nowMs = deps.now();
   for (const open of await deps.store.listOpenSessions(trainee.trainee_id)) {
@@ -188,11 +221,21 @@ export async function startSession(deps: Deps, trainee: TraineeInfo, body: Recor
     department: trainee.department,
     duration_seconds: duration,
     started_at: iso(nowMs),
-    expires_at: iso(nowMs + duration * 1000),
+    expires_at: iso(nowMs + duration * TURNS_PER_SESSION * 1000),
     completed_turns: 0,
-    status: "active"
+    status: "active",
+    room_test_date: dailyTest?.test_date || null,
+    test_language: dailyTest?.language || scenario.lang || null,
+    rules_snapshot: dailyTest?.rules || {}
   });
-  return { session_id: inserted.session_id, started_at: inserted.started_at, expires_at: inserted.expires_at, server_now: iso(nowMs) };
+  return {
+    session_id: inserted.session_id, started_at: inserted.started_at, expires_at: inserted.expires_at,
+    turn_duration_seconds: duration, scenario_id: scenarioId,
+    room_test_date: dailyTest?.test_date || null,
+    test_language: dailyTest?.language || scenario.lang || null,
+    rules: dailyTest?.rules || {},
+    server_now: iso(nowMs)
+  };
 }
 
 function cleanSignals(raw: unknown) {
@@ -205,10 +248,12 @@ export async function submitTurn(deps: Deps, trainee: TraineeInfo, body: Record<
   const sessionId = String(body.session_id || "");
   const scenarioId = String(body.scenario_id || "");
   const turnIndex = Number(body.turn_index);
-  const typed = typeof body.typed === "string" ? body.typed.trim() : "";
+  const requestedTimeout = body.timed_out === true;
+  const suppliedText = typeof body.typed === "string" ? body.typed.trim() : "";
+  const typed = requestedTimeout ? "" : suppliedText;
   if (!sessionId || !scenarioId) fail(400, "Session and scenario are required.");
   if (!Number.isInteger(turnIndex) || turnIndex < 1 || turnIndex > TURNS_PER_SESSION) fail(400, "Turn is invalid.");
-  if (!typed || typed.length > 4000) fail(400, "Typed reply is required (max 4000 characters).");
+  if ((!typed && !requestedTimeout) || typed.length > 4000) fail(400, "Typed reply is required (max 4000 characters).");
 
   const session = await loadOwnedSession(deps, trainee, sessionId, scenarioId);
   const nowMs = deps.now();
@@ -217,9 +262,14 @@ export async function submitTurn(deps: Deps, trainee: TraineeInfo, body: Record<
   // Network retry of a turn that was already stored: answer idempotently.
   const stored = turns.find(turn => turn.turn_index === turnIndex);
   if (stored) {
-    if (stored.typed_text !== typed) fail(409, "That turn was already submitted with different text.");
+    if (!stored.timed_out && stored.typed_text !== typed) fail(409, "That turn was already submitted with different text.");
     const result = session.completed_turns === TURNS_PER_SESSION ? await deps.store.getResult(sessionId) : null;
-    return { completed: session.completed_turns === TURNS_PER_SESSION, completed_turns: session.completed_turns, result, server_now: iso(nowMs), repeated: true };
+    return {
+      completed: session.completed_turns === TURNS_PER_SESSION, completed_turns: session.completed_turns,
+      result, server_now: iso(nowMs), repeated: true, timed_out: Boolean(stored.timed_out),
+      next_turn_started_at: stored.submitted_at, turn_duration_seconds: session.duration_seconds,
+      accuracy: stored.accuracy, errors: stored.edit_distance
+    };
   }
   if (!OPEN_STATUSES.includes(session.status)) fail(409, "Scenario session is no longer active.");
 
@@ -237,21 +287,29 @@ export async function submitTurn(deps: Deps, trainee: TraineeInfo, body: Record<
   const scenario = await deps.getScenario(session.scenario_id);
   const target = scenario?.turns?.[turnIndex - 1]?.target;
   if (!scenario || typeof target !== "string") fail(500, "Scenario content is unavailable on the server.");
-  const scored = scoreTurn(target, typed);
   const previousMs = turnIndex === 1
     ? Date.parse(session.started_at)
     : Date.parse(turns.find(turn => turn.turn_index === turnIndex - 1)?.submitted_at || session.started_at);
+  const turnDeadline = Math.min(previousMs + session.duration_seconds * 1000, Date.parse(session.expires_at));
+  const timedOut = requestedTimeout || nowMs >= turnDeadline;
+  if (requestedTimeout && nowMs < turnDeadline) {
+    fail(409, "This turn has not expired yet.");
+  }
+  const acceptedText = timedOut ? "" : typed;
+  const recordedAt = timedOut ? turnDeadline : nowMs;
 
+  const scored = scoreTurn(target, acceptedText);
   const inserted = await deps.store.insertTurn({
     session_id: sessionId,
     turn_index: turnIndex,
-    submitted_at: iso(nowMs),
-    typed_text: typed,
+    submitted_at: iso(recordedAt),
+    typed_text: acceptedText,
     accuracy: scored.accuracy,
     edit_distance: scored.distance,
     char_count: scored.chars,
-    elapsed_ms: Math.max(0, nowMs - previousMs),
-    client_signals: cleanSignals(body.signals)
+    elapsed_ms: Math.max(0, recordedAt - previousMs),
+    client_signals: timedOut ? null : cleanSignals(body.signals),
+    timed_out: timedOut
   });
   if (!inserted) fail(409, "That turn was already submitted.");
   const advanced = await deps.store.updateSession(
@@ -261,11 +319,20 @@ export async function submitTurn(deps: Deps, trainee: TraineeInfo, body: Record<
   if (!advanced) fail(409, "Session changed while submitting this turn. Reload and try again.");
 
   if (turnIndex < TURNS_PER_SESSION) {
-    return { completed: false, completed_turns: turnIndex, server_now: iso(nowMs), accuracy: scored.accuracy };
+    return {
+      completed: false, completed_turns: turnIndex, server_now: iso(nowMs),
+      next_turn_started_at: iso(recordedAt), turn_duration_seconds: session.duration_seconds,
+      timed_out: timedOut, accuracy: scored.accuracy, errors: scored.distance
+    };
   }
+  const finalStatus = timedOut || turns.some(turn => turn.timed_out) ? "expired" : "completed";
   const result = await finalizeSession(
-    deps, trainee, { ...session, completed_turns: turnIndex }, "completed", "", "completed");
-  return { completed: true, completed_turns: turnIndex, result, server_now: iso(nowMs) };
+    deps, trainee, { ...session, completed_turns: turnIndex }, finalStatus,
+    finalStatus === "expired" ? "One or more turn timers expired" : "", finalStatus);
+  return {
+    completed: true, completed_turns: turnIndex, result, server_now: iso(nowMs),
+    timed_out: timedOut, accuracy: scored.accuracy, errors: scored.distance
+  };
 }
 
 export async function completeSession(deps: Deps, trainee: TraineeInfo, body: Record<string, unknown>) {

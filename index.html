@@ -15,7 +15,6 @@
   </div>
   <div class="topbar-actions">
     <span id="whoAmI" class="who hidden"></span>
-    <button class="btn btn-dark btn-sm" id="langBtn" type="button" data-i18n="lang.toggle">العربية</button>
     <button class="btn btn-dark btn-sm hidden" id="signOutBtn" type="button" data-i18n="app.signOut">Switch User / Sign Out</button>
   </div>
 </div>
@@ -25,15 +24,10 @@
 <div class="wrap">
   <!-- ================= ENTRY GATE ================= -->
   <div id="gateCard" class="card gate-card">
-    <div class="gate-tabs">
-      <button id="modeTraineeBtn" class="tbtn active" type="button" data-i18n="gate.trainee">Agent / Trainee Entry</button>
-      <button id="modeStaffBtn" class="tbtn" type="button" data-i18n="gate.staff">Trainer / Admin</button>
-    </div>
-
     <div id="gateTrainee">
       <div id="roomBanner" class="invite-banner hidden"></div>
-      <h3 class="tight" data-i18n="gate.joinTitle">Join Batch Room or Continue Training</h3>
-      <p class="hint" data-i18n="gate.help">First time? Enter your Room Code, Full Name, email, phone and 14-digit National ID once. Returning? Just enter your 14-digit National ID.</p>
+      <h3 class="tight" data-i18n="gate.joinTitle">Sign in or join a batch room</h3>
+      <p class="hint" data-i18n="gate.help">Enter your 14-digit National ID to continue. New trainees can register using a room invite link.</p>
 
       <details id="firstTimeFields" class="registration-details">
         <summary data-i18n="gate.details">First-time registration details (returning trainees need only their National ID)</summary>
@@ -49,20 +43,23 @@
         <input type="email" id="tTalabatEmail" autocomplete="off" data-i18n-placeholder="gate.talabatEmailPh" placeholder="Leave blank if not created yet">
       </details>
 
-      <label for="tNationalId" data-i18n="gate.nid">14-Digit National ID *</label>
+      <label for="tNationalId">Username / 14-Digit National ID *</label>
       <input type="password" id="tNationalId" maxlength="14" inputmode="numeric" pattern="[0-9]{14}" autocomplete="off" data-i18n-placeholder="gate.nidPh" placeholder="Enter 14 digits" aria-describedby="nationalIdHelp">
       <small id="nationalIdHelp" class="field-help" data-i18n="gate.nidHelp">National ID must be exactly 14 digits. It is used only to verify your trainee record.</small>
 
-      <button class="btn btn-block" id="traineeBtn" type="button" data-i18n="gate.start">Start Typing Session</button>
+      <button class="btn btn-block" id="traineeBtn" type="button" data-i18n="gate.start">Sign In</button>
     </div>
 
-    <div id="gateStaff" class="hidden">
+    <details id="gateStaff" class="registration-details staff-login-details">
+      <summary>Staff sign in</summary>
       <h3 class="tight">Trainer &amp; Admin Sign In</h3>
-      <p class="hint">Enter the Staff Login Code assigned by your administrator.</p>
-      <label for="sCode">Staff Login Code *</label>
-      <input type="password" id="sCode" placeholder="Enter Staff Code..." autocomplete="off">
-      <button class="btn btn-dark btn-block" id="staffBtn" type="button">Open Trainer / Admin Portal</button>
-    </div>
+      <p class="hint">Use the username or assigned User ID and email provisioned by your administrator. Existing code-only accounts may leave email blank.</p>
+      <label for="sUsername">Username / User ID / Staff Code</label>
+      <input type="text" id="sUsername" autocomplete="username" placeholder="Enter username or assigned User ID">
+      <label for="sEmail">Email (new staff accounts)</label>
+      <input type="email" id="sEmail" autocomplete="email" placeholder="name@example.com">
+      <button class="btn btn-dark btn-block" id="staffBtn" type="button">Sign In</button>
+    </details>
 
     <p class="security-note" data-i18n="gate.privacy">Your National ID is used only for registration/sign-in and is never shown in your profile or reports. It is stored only as a salted hash.</p>
     <div id="gateErr" class="gate-error" role="alert"></div>
@@ -108,6 +105,11 @@
         <div class="kpi"><small data-i18n="sim.errors">Typing Errors</small><b id="liveErrors">0</b></div>
         <div class="kpi" id="dailyScoreKpi"><small data-i18n="sim.dailyScore">Today's Daily Score</small><b id="myDailyScore">-</b></div>
         <div class="kpi"><small data-i18n="sim.scenario">Active Scenario</small><b id="curScenarioInfo" class="kpi-small">-</b></div>
+      </div>
+
+      <div id="dailyRulesWrap" class="invite-banner hidden">
+        <strong>Today's test rules</strong>
+        <p id="dailyRules"></p>
       </div>
 
       <div class="card">
@@ -203,7 +205,7 @@
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>Room Code</th><th>Team / Batch Name</th><th>Department</th><th>Trainer</th><th>Registered Trainees</th><th>Invite Link</th></tr>
+              <tr><th>Room Code</th><th>Team / Batch Name</th><th>Department</th><th>Trainer</th><th>Timer / Daily Test</th><th>Registered Trainees</th><th>Actions</th></tr>
             </thead>
             <tbody id="tblRooms"></tbody>
           </table>
@@ -288,12 +290,13 @@
           <div><label for="stRole">Role</label><select id="stRole"><option value="trainer">Trainer</option></select></div>
           <div><label for="stDept">Department</label><select id="stDept"><option value="Customer Care">Customer Care</option><option value="Universal">Universal</option><option value="ALL">ALL</option></select></div>
           <div>
-            <label for="stCode">Staff Login Code (required for new users; optional to rotate)</label>
+            <label for="stCode">Username / Staff Login Code (optional; User ID can be used)</label>
             <div class="input-with-button">
               <input type="password" id="stCode" autocomplete="new-password" placeholder="Set or rotate login code">
               <button class="btn btn-dark btn-sm" type="button" id="autoCodeBtn">Auto</button>
             </div>
           </div>
+          <div><label for="stEmail">Login Email *</label><input type="email" id="stEmail" autocomplete="email" placeholder="name@example.com"></div>
         </div>
         <div id="stNumberWrap" class="hidden"><label for="stUserNumber">User Number (existing user only)</label><input type="number" id="stUserNumber" min="1" step="1"></div>
         <button class="btn" type="button" id="saveStaffBtn">Save User</button>
@@ -301,10 +304,25 @@
       </div>
 
       <div class="card">
+        <h3 class="tight">Import Staff from Excel or CSV</h3>
+        <p class="hint">Supported columns: name, email, role, department, username (optional). Review and validate the preview before importing.</p>
+        <label for="staffImportFile">.xlsx or .csv file</label>
+        <input type="file" id="staffImportFile" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+        <div id="staffImportMessage" class="hint" role="status"></div>
+        <div id="staffImportPreview" class="table-wrap hidden">
+          <table>
+            <thead><tr><th>Row</th><th>Name</th><th>Email</th><th>Role</th><th>Department</th><th>Username</th><th>Validation</th></tr></thead>
+            <tbody id="staffImportBody"></tbody>
+          </table>
+        </div>
+        <button class="btn" type="button" id="saveBulkStaffBtn" disabled>Import Valid Users</button>
+      </div>
+
+      <div class="card">
         <h3 class="tight">Managed Staff Directory</h3>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>User #</th><th>Name</th><th>Role</th><th>Department</th><th>Account</th><th>Login Code</th><th>Actions</th></tr></thead>
+            <thead><tr><th>User # / ID</th><th>Name</th><th>Role</th><th>Department</th><th>Email</th><th>Account</th><th>Actions</th></tr></thead>
             <tbody id="tblStaff"></tbody>
           </table>
         </div>

@@ -4,11 +4,10 @@
     en: {
       "app.title": "Chat Typing Simulator & Batch Rooms",
       "app.signOut": "Switch User / Sign Out",
-      "lang.toggle": "العربية",
       "gate.trainee": "Agent / Trainee Entry",
       "gate.staff": "Trainer / Admin",
-      "gate.joinTitle": "Join Batch Room or Continue Training",
-      "gate.help": "First time? Enter your Room Code, Full Name, email, phone and 14-digit National ID once. Returning? Just enter your 14-digit National ID.",
+      "gate.joinTitle": "Sign in or join a batch room",
+      "gate.help": "Enter your 14-digit National ID to continue. New trainees can register using a room invite link.",
       "gate.details": "First-time registration details (returning trainees need only their National ID)",
       "gate.roomCode": "Batch Room Code (auto-filled from invite link)",
       "gate.fullName": "Full Name (required first time only)",
@@ -20,7 +19,7 @@
       "gate.nidPh": "Enter 14 digits",
       "gate.nidHelp": "National ID must be exactly 14 digits. It is used only to verify your trainee record.",
       "gate.nidInvalid": "Invalid National ID: enter exactly 14 digits.",
-      "gate.start": "Start Typing Session",
+      "gate.start": "Sign In",
       "gate.verifying": "Verifying…",
       "gate.privacy": "Your National ID is used only for registration/sign-in and is never shown in your profile or reports. It is stored only as a salted hash.",
       "sim.tab": "Typing Test",
@@ -29,7 +28,7 @@
       "sim.errors": "Typing Errors",
       "sim.dailyScore": "Today's Daily Score",
       "sim.scenario": "Active Scenario",
-      "sim.duration": "Test duration",
+      "sim.duration": "Per-turn timer",
       "sim.min1": "1 minute", "sim.min2": "2 minutes", "sim.min3": "3 minutes", "sim.min5": "5 minutes",
       "sim.start": "Start test",
       "sim.starting": "Starting…",
@@ -72,11 +71,10 @@
     ar: {
       "app.title": "محاكي الكتابة في المحادثات وغرف الدفعات",
       "app.signOut": "تبديل المستخدم / تسجيل الخروج",
-      "lang.toggle": "English",
       "gate.trainee": "دخول الموظف / المتدرب",
       "gate.staff": "المدرب / الإدارة",
-      "gate.joinTitle": "انضم إلى غرفة الدفعة أو تابع التدريب",
-      "gate.help": "أول مرة؟ أدخل كود الغرفة والاسم الكامل والبريد والهاتف والرقم القومي (14 رقمًا) مرة واحدة. عائد؟ أدخل الرقم القومي فقط.",
+      "gate.joinTitle": "سجّل الدخول أو انضم إلى غرفة الدفعة",
+      "gate.help": "أدخل الرقم القومي المكوّن من 14 رقمًا للمتابعة. يمكن للمتدربين الجدد التسجيل عبر رابط دعوة الغرفة.",
       "gate.details": "بيانات التسجيل لأول مرة (المتدرب العائد يحتاج الرقم القومي فقط)",
       "gate.roomCode": "كود غرفة الدفعة (يُملأ تلقائيًا من رابط الدعوة)",
       "gate.fullName": "الاسم الكامل (مطلوب أول مرة فقط)",
@@ -88,7 +86,7 @@
       "gate.nidPh": "أدخل 14 رقمًا",
       "gate.nidHelp": "يجب أن يتكون الرقم القومي من 14 رقمًا بالضبط. يُستخدم فقط للتحقق من سجل المتدرب.",
       "gate.nidInvalid": "رقم قومي غير صالح: أدخل 14 رقمًا بالضبط.",
-      "gate.start": "ابدأ جلسة الكتابة",
+      "gate.start": "تسجيل الدخول",
       "gate.verifying": "جارٍ التحقق…",
       "gate.privacy": "يُستخدم رقمك القومي للتسجيل وتسجيل الدخول فقط ولا يظهر في ملفك أو التقارير، ويُخزَّن كقيمة مُشفَّرة فقط.",
       "sim.tab": "اختبار الكتابة",
@@ -97,7 +95,7 @@
       "sim.errors": "أخطاء الكتابة",
       "sim.dailyScore": "درجة اليوم",
       "sim.scenario": "السيناريو الحالي",
-      "sim.duration": "مدة الاختبار",
+      "sim.duration": "وقت كل رسالة",
       "sim.min1": "دقيقة واحدة", "sim.min2": "دقيقتان", "sim.min3": "3 دقائق", "sim.min5": "5 دقائق",
       "sim.start": "ابدأ الاختبار",
       "sim.starting": "جارٍ البدء…",
@@ -139,8 +137,7 @@
     }
   };
 
-  var lang = "en";
-  try { lang = localStorage.getItem("tlb_lang") || (/^ar/i.test(navigator.language || "") ? "ar" : "en"); } catch (e) { /* storage blocked */ }
+  var lang = /^ar/i.test(navigator.language || "") ? "ar" : "en";
 
   function t(key, vars) {
     var table = STRINGS[lang] || STRINGS.en;
@@ -156,11 +153,5 @@
     document.querySelectorAll("[data-i18n-aria]").forEach(function (el) { el.setAttribute("aria-label", t(el.getAttribute("data-i18n-aria"))); });
   }
 
-  function setLang(next) {
-    lang = next === "ar" ? "ar" : "en";
-    try { localStorage.setItem("tlb_lang", lang); } catch (e) { /* ignore */ }
-    apply();
-  }
-
-  root.I18N = { t: t, apply: apply, setLang: setLang, get lang() { return lang; } };
+  root.I18N = { t: t, apply: apply, get lang() { return lang; } };
 })(typeof globalThis !== "undefined" ? globalThis : this);

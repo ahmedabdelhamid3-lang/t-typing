@@ -21,6 +21,7 @@ let TEST_VIEW_MODE = false; // true only while an admin / site manager is on the
 let TEST_LOCAL = false; // this run is a client-only QA run (never touches the server)
 let TEST_STARTED_AT = null;
 let TEST_DEADLINE = null;
+let TURN_DEADLINE = null;
 let TEST_DURATION_SECONDS = 120;
 let TEST_TIMER_ID = null;
 let TEST_FINISHED = false;
@@ -29,6 +30,7 @@ let SUBMITTING_TURN = false;
 let STATUS_VIEW = { key: "sim.choose", vars: {} };
 let EDIT_HANDLER = null;
 let TOAST_TIMER = null;
+let STAFF_IMPORT_ROWS = [];
 
 window.addEventListener("DOMContentLoaded", async () => {
   localStorage.removeItem("tlb_trainee_nid");
@@ -51,21 +53,23 @@ window.addEventListener("DOMContentLoaded", async () => {
 });
 
 function wireEvents() {
-  $("modeTraineeBtn").addEventListener("click", () => switchGate("trainee"));
-  $("modeStaffBtn").addEventListener("click", () => switchGate("staff"));
   $("traineeBtn").addEventListener("click", enterAsTrainee);
   $("staffBtn").addEventListener("click", enterAsStaff);
-  $("langBtn").addEventListener("click", toggleLanguage);
   $("signOutBtn").addEventListener("click", signOut);
   $("tNationalId").addEventListener("keydown", event => { if (event.key === "Enter") enterAsTrainee(); });
-  $("sCode").addEventListener("keydown", event => { if (event.key === "Enter") enterAsStaff(); });
+  for (const id of ["sUsername", "sEmail"]) {
+    $(id).addEventListener("keydown", event => { if (event.key === "Enter") enterAsStaff(); });
+  }
 
   $("startTestBtn").addEventListener("click", startTypingTest);
   $("nextChatBtn").addEventListener("click", pickRandomScenario);
   $("sendBtn").addEventListener("click", submitTurnLocal);
   $("simDeptFilter").addEventListener("change", pickRandomScenario);
   $("simLangFilter").addEventListener("change", pickRandomScenario);
-  $("testDuration").addEventListener("change", updateTimerDisplay);
+  $("testDuration").addEventListener("change", () => {
+    TEST_DURATION_SECONDS = Number($("testDuration").value) * 60;
+    updateTimerDisplay();
+  });
   $("saveTalabatBtn").addEventListener("click", updateMyTalabatEmail);
   $("dismissReminderBtn").addEventListener("click", dismissTalabatReminder);
   wireTypingGuards();
@@ -76,6 +80,8 @@ function wireEvents() {
   $("scDeptFilter").addEventListener("change", renderScoresTables);
   $("exportCsvBtn").addEventListener("click", exportScoresCsv);
   $("saveStaffBtn").addEventListener("click", saveStaff);
+  $("staffImportFile").addEventListener("change", previewStaffImport);
+  $("saveBulkStaffBtn").addEventListener("click", saveBulkStaff);
   $("clearStaffBtn").addEventListener("click", clearStaffForm);
   $("autoCodeBtn").addEventListener("click", () => { $("stCode").value = generateStaffCode(); });
   $("migrateIdsBtn").addEventListener("click", migrateNationalIds);
@@ -185,13 +191,6 @@ async function showRoomBanner() {
 }
 
 /* ------------------------------------------------------------------ gate / session */
-function switchGate(mode) {
-  $("gateErr").textContent = "";
-  $("modeTraineeBtn").classList.toggle("active", mode === "trainee");
-  $("modeStaffBtn").classList.toggle("active", mode === "staff");
-  $("gateTrainee").classList.toggle("hidden", mode !== "trainee");
-  $("gateStaff").classList.toggle("hidden", mode !== "staff");
-}
 
 async function enterAsTrainee() {
   const button = $("traineeBtn");
@@ -224,18 +223,20 @@ async function enterAsTrainee() {
 
 async function enterAsStaff() {
   const button = $("staffBtn");
-  const code = $("sCode").value.trim();
+  const username = $("sUsername").value.trim();
+  const email = $("sEmail").value.trim();
   setBusy(button, true, "Signing in…");
   try {
-    if (!code) throw new Error("Enter your Staff Login Code.");
-    const result = await apiRequest("staff-login", { staff_code: code }, "");
+    if (!username) throw new Error("Enter your username or assigned User ID.");
+    const result = await apiRequest("staff-login", { username, email }, "");
     saveSession(result.session_token);
     launchApp(result.state);
   } catch (error) {
     showGateError(error);
   } finally {
-    $("sCode").value = "";
-    setBusy(button, false, "Open Trainer / Admin Portal");
+    $("sUsername").value = "";
+    $("sEmail").value = "";
+    setBusy(button, false, "Sign In");
   }
 }
 
@@ -243,16 +244,6 @@ function signOut() {
   clearSession();
   STATE = null;
   location.reload();
-}
-
-function toggleLanguage() {
-  I18N.setLang(I18N.lang === "ar" ? "en" : "ar");
-  if (!STATE) return;
-  renderIdentity();
-  renderStatus();
-  updateTurnCounter();
-  if (STATE.mode === "trainee") renderMyHistory(STATE.myHistory || []);
-  else renderScoresTables();
 }
 
 /* ------------------------------------------------------------------ state */
@@ -404,22 +395,38 @@ function pickRandomScenario(skipConfirm) {
   );
   if (STATE.mode === "trainee") options = options.filter(item => item.dept === STATE.user.department);
   else if (!options.length) options = STATE.bank;
+  const dailyTest = STATE.mode === "trainee" ? STATE.dailyTest : null;
+  if (dailyTest) options = STATE.bank.filter(item => item.id === dailyTest.scenario_id);
   if (!options.length) {
-    $("curScenarioInfo").textContent = t("sim.noScenarios");
+    CUR_CHAT = null;
+    $("curScenarioInfo").textContent = dailyTest
+      ? "Today's configured scenario is unavailable. Contact your trainer."
+      : t("sim.noScenarios");
+    $("startTestBtn").disabled = true;
+    $("chatBox").replaceChildren();
     return;
   }
-  CUR_CHAT = options[Math.floor(Math.random() * options.length)];
+  CUR_CHAT = dailyTest ? options[0] : options[Math.floor(Math.random() * options.length)];
+  if (dailyTest) $("simLangFilter").value = dailyTest.language;
+  $("simLangFilter").disabled = Boolean(dailyTest);
+  const timerSeconds = dailyTest?.timer_seconds || STATE.timer_seconds || 120;
+  $("testDuration").value = String(timerSeconds / 60);
+  $("testDuration").disabled = STATE.mode === "trainee";
+  const rules = dailyTest?.rules?.instructions || "";
+  $("dailyRules").textContent = rules;
+  $("dailyRulesWrap").classList.toggle("hidden", !rules);
+  $("nextChatBtn").disabled = Boolean(dailyTest);
   TURN_I = 0;
   TURN_STATS = [];
   TURN_SIGNALS = { large_jump: 0, blocked_paste: 0 };
   TEST_LOCAL = false;
   TEST_STARTED_AT = null;
   TEST_DEADLINE = null;
+  TURN_DEADLINE = null;
   TEST_FINISHED = false;
   SCENARIO_SESSION_ID = "";
   SUBMITTING_TURN = false;
-  TEST_DURATION_SECONDS = Number($("testDuration").value) * 60;
-  $("testDuration").disabled = false;
+  TEST_DURATION_SECONDS = timerSeconds;
   $("startTestBtn").disabled = Boolean(STATE.mode === "trainee" && STATE.user.access_restricted);
   setStatus("sim.choose");
   showLiveMetrics({ accuracy: 0, errors: 0 });
@@ -471,7 +478,8 @@ async function startTypingTest() {
     // QA preview: fully local. No API calls, nothing saved.
     TEST_LOCAL = true;
     TEST_STARTED_AT = Date.now();
-    TEST_DEADLINE = TEST_STARTED_AT + TEST_DURATION_SECONDS * 1000;
+    TEST_DEADLINE = TEST_STARTED_AT + TEST_DURATION_SECONDS * CUR_CHAT.turns.length * 1000;
+    TURN_DEADLINE = TEST_STARTED_AT + TEST_DURATION_SECONDS * 1000;
     beginRunning();
     return;
   }
@@ -485,6 +493,8 @@ async function startTypingTest() {
     SCENARIO_SESSION_ID = session.session_id;
     TEST_STARTED_AT = Date.parse(session.started_at);
     TEST_DEADLINE = Date.parse(session.expires_at);
+    TEST_DURATION_SECONDS = Number(session.turn_duration_seconds || TEST_DURATION_SECONDS);
+    TURN_DEADLINE = TEST_STARTED_AT + TEST_DURATION_SECONDS * 1000;
     beginRunning();
   } catch (error) {
     setBusy(button, false, t("sim.start"));
@@ -508,14 +518,18 @@ function clockNow() {
 }
 
 function updateTimerDisplay() {
-  const duration = Number($("testDuration").value || 2) * 60;
-  const remaining = TEST_DEADLINE
-    ? Math.max(0, Math.ceil((TEST_DEADLINE - clockNow()) / 1000))
+  const duration = TEST_DURATION_SECONDS || Number($("testDuration").value || 2) * 60;
+  const remaining = TURN_DEADLINE
+    ? Math.max(0, Math.ceil((TURN_DEADLINE - clockNow()) / 1000))
     : duration;
   const display = $("testTimer");
   display.textContent = `${String(Math.floor(remaining / 60)).padStart(2, "0")}:${String(remaining % 60).padStart(2, "0")}`;
   display.classList.toggle("timer-low", remaining > 0 && remaining <= 10);
-  if (TEST_DEADLINE && remaining === 0 && !TEST_FINISHED) finishWholeChat("time expired");
+  if (TURN_DEADLINE && remaining === 0 && !TEST_FINISHED) onTurnTimerExpired();
+}
+
+function onTurnTimerExpired() {
+  if (!SUBMITTING_TURN && !TEST_FINISHED) void submitTurnLocal(true);
 }
 
 function renderPromptHighlight(typed) {
@@ -539,7 +553,12 @@ function onTypeLive(event) {
   LAST_INPUT_LENGTH = typed.length;
   renderPromptHighlight(typed);
   const scored = TextUtil.scoreTurn(CUR_CHAT.turns[TURN_I].target, typed);
-  showLiveMetrics({ accuracy: scored.accuracy, errors: scored.distance });
+  const completed = localTotals();
+  const count = TURN_STATS.length + 1;
+  showLiveMetrics({
+    accuracy: Number(((completed.accuracy * TURN_STATS.length + scored.accuracy) / count).toFixed(1)),
+    errors: completed.errors + scored.distance
+  });
 }
 
 function onKeyCheck(event) {
@@ -549,35 +568,46 @@ function onKeyCheck(event) {
   }
 }
 
-async function submitTurnLocal() {
+async function submitTurnLocal(timedOut = false) {
   if (!CUR_CHAT || TURN_I >= CUR_CHAT.turns.length || TEST_FINISHED || !TEST_STARTED_AT || SUBMITTING_TURN) return;
   const input = $("typeInput");
-  const typed = input.value.trim();
-  if (!typed) return;
+  const typed = timedOut ? "" : input.value.trim();
+  if (!typed && !timedOut) return;
+  if (TURN_DEADLINE && clockNow() >= TURN_DEADLINE) timedOut = true;
   const target = CUR_CHAT.turns[TURN_I].target;
   SUBMITTING_TURN = true;
   input.disabled = true;
   try {
     let serverPayload = null;
     if (TEST_LOCAL) {
-      if (Date.now() >= TEST_DEADLINE) { await finishWholeChat("time expired"); return; }
+      if (!timedOut && Date.now() >= TURN_DEADLINE) timedOut = true;
     } else {
       serverPayload = await apiRequest("submit-scenario-turn", {
         session_id: SCENARIO_SESSION_ID,
         scenario_id: CUR_CHAT.id,
         turn_index: TURN_I + 1,
         typed,
-        signals: TURN_SIGNALS
+        timed_out: timedOut,
+        signals: timedOut ? undefined : TURN_SIGNALS
       });
     }
-    const scored = TextUtil.scoreTurn(target, typed);
-    TURN_STATS.push({ typed, target });
-    addChatBubble("out", typed);
+    const acceptedText = serverPayload?.timed_out ? "" : typed;
+    const scored = serverPayload
+      ? { accuracy: serverPayload.accuracy, distance: serverPayload.errors }
+      : TextUtil.scoreTurn(target, acceptedText);
+    TURN_STATS.push({ typed: acceptedText, target });
+    addChatBubble("out", acceptedText || "Turn timed out — skipped.");
     input.value = "";
     TURN_I++;
-    showLiveMetrics({ accuracy: scored.accuracy, errors: scored.distance });
+    showLiveMetrics(localTotals());
     if (TURN_I >= CUR_CHAT.turns.length) await finishWholeChat("completed", serverPayload);
-    else loadTurnUI();
+    else {
+      TURN_DEADLINE = TEST_LOCAL
+        ? Date.now() + TEST_DURATION_SECONDS * 1000
+        : Date.parse(serverPayload.next_turn_started_at) + TEST_DURATION_SECONDS * 1000;
+      loadTurnUI();
+      updateTimerDisplay();
+    }
   } catch (error) {
     if (!TEST_LOCAL && error.data && (error.data.expired || error.data.result)) {
       // The server already closed and saved the session (late turn, bad sequence, ...).
@@ -844,13 +874,15 @@ function renderRoomsTable() {
     const row = document.createElement("tr");
     row.innerHTML = `<td><span class="code-pill">${escapeHtml(room.room_code)}</span></td>
       <td><b>${escapeHtml(room.team_name)}</b></td><td>${departmentBadge(room.department)}</td>
-      <td>${escapeHtml(room.trainer_name)}</td><td>${count} Trainees</td><td></td>`;
-    const actions = row.cells[5];
+      <td>${escapeHtml(room.trainer_name)}</td>
+      <td>${Math.round(Number(room.timer_seconds || 120) / 60)} min/turn${room.daily_test ? `<br><span class="muted">${escapeHtml(room.daily_test.scenario_id)}</span>` : ""}</td>
+      <td>${count} Trainees</td><td></td>`;
+    const actions = row.cells[6];
     actions.append(makeActionButton("Copy Invite Link", "btn btn-sm", () => copyInvite(invite.href)), " ",
       makeActionButton("Edit", "btn btn-outline btn-sm", () => editRoomSettings(room.room_code)));
     body.append(row);
   }
-  if (!STATE.rooms.length) body.innerHTML = '<tr><td colspan="6">No batch rooms created yet.</td></tr>';
+  if (!STATE.rooms.length) body.innerHTML = '<tr><td colspan="7">No batch rooms created yet.</td></tr>';
 }
 
 function renderTraineesTable() {
@@ -880,7 +912,8 @@ function renderTraineesTable() {
       makeActionButton(trainee.active ? "Deactivate" : "Activate", "btn btn-outline btn-sm",
         () => updateManagedUser("trainee", trainee.trainee_id, { active: !trainee.active })),
       makeActionButton(trainee.access_restricted ? "Restore access" : "Restrict", "btn btn-outline btn-sm",
-        () => updateManagedUser("trainee", trainee.trainee_id, { access_restricted: !trainee.access_restricted })));
+        () => updateManagedUser("trainee", trainee.trainee_id, { access_restricted: !trainee.access_restricted })),
+      makeActionButton("Delete", "btn btn-outline btn-sm", () => deleteManagedUser("trainee", trainee.trainee_id, trainee.full_name)));
     body.append(row);
   }
   if (!trainees.length) body.innerHTML = '<tr><td colspan="10">No trainees have joined these rooms yet.</td></tr>';
@@ -911,8 +944,8 @@ function renderStaffTable() {
     const row = document.createElement("tr");
     row.innerHTML = `<td><span class="code-pill">#${escapeHtml(member.user_number)}</span></td>
       <td>${escapeHtml(member.name)}</td><td>${escapeHtml(roleLabel(member.role))}</td>
-      <td>${departmentBadge(member.department)}</td><td>${statusBadges(member)}</td>
-      <td><span class="badge badge-restricted">Hidden</span></td><td class="button-row"></td>`;
+      <td>${departmentBadge(member.department)}</td><td>${escapeHtml(member.login_email || "—")}</td>
+      <td>${statusBadges(member)}</td><td class="button-row"></td>`;
     const actions = row.cells[6];
     if (canManageRoleFrontend(member.role)) {
       actions.append(
@@ -923,10 +956,27 @@ function renderStaffTable() {
           makeActionButton(member.active ? "Deactivate" : "Activate", "btn btn-outline btn-sm",
             () => updateManagedUser("staff", member.staff_id, { active: !member.active })),
           makeActionButton(member.access_restricted ? "Restore access" : "Restrict (read-only)", "btn btn-outline btn-sm",
-            () => updateManagedUser("staff", member.staff_id, { access_restricted: !member.access_restricted })));
+            () => updateManagedUser("staff", member.staff_id, { access_restricted: !member.access_restricted })),
+          makeActionButton("Delete", "btn btn-outline btn-sm",
+            () => deleteManagedUser("staff", member.staff_id, member.name)));
       }
     }
     body.append(row);
+  }
+}
+
+async function deleteManagedUser(userType, userId, name) {
+  const typeLabel = userType === "trainee" ? "trainee" : "staff member";
+  const impact = userType === "staff"
+    ? " Any rooms and trainees assigned to this staff member will remain in the system but become unassigned."
+    : " Historical scores will be retained with the trainee's name and National ID removed.";
+  if (!confirm(`Permanently delete ${typeLabel} "${name}"?${impact} This cannot be undone.`)) return;
+  try {
+    await apiRequest("delete-user", { user_type: userType, target_id: userId });
+    await reloadState();
+    showToast(`${typeLabel} deleted.`);
+  } catch (error) {
+    showError(error);
   }
 }
 
@@ -941,6 +991,7 @@ function editStaff(staffId) {
   $("stRole").value = member.role;
   $("stDept").value = member.department;
   $("stCode").value = "";
+  $("stEmail").value = member.login_email || "";
   $("stUserNumber").value = member.user_number || "";
   $("stNumberWrap").classList.remove("hidden");
   $("stName").scrollIntoView({ behavior: "smooth", block: "center" });
@@ -952,6 +1003,7 @@ function clearStaffForm() {
   $("stRole").value = "trainer";
   $("stDept").value = "Customer Care";
   $("stCode").value = "";
+  $("stEmail").value = "";
   $("stUserNumber").value = "";
   $("stNumberWrap").classList.add("hidden");
 }
@@ -971,10 +1023,11 @@ async function saveStaff() {
       name: $("stName").value.trim(),
       role: $("stRole").value,
       department: $("stDept").value,
-      staff_code: $("stCode").value.trim() || undefined
+      staff_code: $("stCode").value.trim() || undefined,
+      email: $("stEmail").value.trim()
     };
-    if (!payload.name || (!staffId && !payload.staff_code)) {
-      throw new Error("Name and a unique Staff Login Code are required for new users.");
+    if (!payload.name || (!staffId && !payload.email)) {
+      throw new Error("Name and Login Email are required for new users.");
     }
     await apiRequest("save-staff", { staff_id: staffId || undefined, ...payload });
     const assignedNumber = $("stUserNumber").value.trim();
@@ -984,6 +1037,236 @@ async function saveStaff() {
     clearStaffForm();
     await reloadState();
     showToast("Staff account saved.");
+  } catch (error) {
+    showError(error);
+  }
+}
+
+async function previewStaffImport() {
+  const file = $("staffImportFile").files[0];
+  STAFF_IMPORT_ROWS = [];
+  $("staffImportBody").replaceChildren();
+  $("staffImportPreview").classList.add("hidden");
+  $("saveBulkStaffBtn").disabled = true;
+  if (!file) return;
+  try {
+    if (file.size > 5 * 1024 * 1024) throw new Error("Choose a file smaller than 5 MB.");
+    const rawRows = /\.xlsx$/i.test(file.name)
+      ? await readXlsxRows(file)
+      : /\.csv$/i.test(file.name)
+        ? parseCsv(await file.text())
+        : (() => { throw new Error("Choose an .xlsx or .csv file."); })();
+    if (rawRows.length < 2) throw new Error("The file must include a header row and at least one user.");
+    const headers = rawRows[0].map(value => String(value || "").trim().toLowerCase().replace(/[\s_-]+/g, ""));
+    const col = (...names) => names.map(name => headers.indexOf(name)).find(index => index >= 0) ?? -1;
+    const positions = {
+      name: col("name", "fullname"),
+      email: col("email", "loginemail"),
+      role: col("role"),
+      department: col("department", "dept"),
+      username: col("username", "staffcode", "code")
+    };
+    if (positions.name < 0 || positions.email < 0) {
+      throw new Error("Required headers are name and email. Optional headers: role, department, username.");
+    }
+    const emailSet = new Set();
+    const usernameSet = new Set();
+    STAFF_IMPORT_ROWS = rawRows.slice(1).map((cells, index) => {
+      const value = key => positions[key] < 0 ? "" : String(cells[positions[key]] ?? "").trim();
+      const user = {
+        row: index + 2,
+        name: value("name"),
+        email: value("email").toLowerCase(),
+        role: (value("role") || "trainer").toLowerCase(),
+        department: value("department") || STATE.user.department || "Customer Care",
+        username: value("username"),
+        error: ""
+      };
+      if (!user.name || user.name.length > 160) user.error = "Name is required (max 160 characters).";
+      else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(user.email) || user.email.length > 254) user.error = "Valid email is required.";
+      else if (!["trainer", "site_manager", "admin"].includes(user.role)) user.error = "Role must be trainer, site_manager, or admin.";
+      else if (!["Customer Care", "Universal", "ALL"].includes(user.department) ||
+          (user.role === "trainer" && user.department === "ALL")) user.error = "Invalid department for this role.";
+      else if (!canManageRoleFrontend(user.role)) user.error = `Your role cannot create ${user.role} accounts.`;
+      else if (emailSet.has(user.email)) user.error = "Email is duplicated in this file.";
+      else if (user.username && usernameSet.has(user.username.toLowerCase())) user.error = "Username is duplicated in this file.";
+      if (!user.error) {
+        emailSet.add(user.email);
+        if (user.username) usernameSet.add(user.username.toLowerCase());
+      }
+      return user;
+    }).filter(user => user.name || user.email || user.username);
+
+    for (const user of STAFF_IMPORT_ROWS) {
+      const row = document.createElement("tr");
+      for (const value of [user.row, user.name, user.email, user.role, user.department, user.username || "—", user.error || "Ready"]) {
+        const cell = document.createElement("td");
+        cell.textContent = String(value);
+        row.append(cell);
+      }
+      $("staffImportBody").append(row);
+    }
+    $("staffImportPreview").classList.remove("hidden");
+    const invalid = STAFF_IMPORT_ROWS.filter(user => user.error).length;
+    const overLimit = STAFF_IMPORT_ROWS.length > 300;
+    $("staffImportMessage").textContent = overLimit
+      ? `${STAFF_IMPORT_ROWS.length} rows parsed; split the file into batches of 300 or fewer.`
+      : `${STAFF_IMPORT_ROWS.length} row(s) parsed; ${invalid} need correction.`;
+    $("saveBulkStaffBtn").disabled = !STAFF_IMPORT_ROWS.length || invalid > 0 || overLimit;
+  } catch (error) {
+    $("staffImportMessage").textContent = error.message;
+  }
+}
+
+function parseCsv(text) {
+  const source = text.replace(/^\uFEFF/, "");
+  const rows = [];
+  let row = [];
+  let cell = "";
+  let quoted = false;
+  for (let index = 0; index < source.length; index++) {
+    const character = source[index];
+    if (quoted) {
+      if (character === '"' && source[index + 1] === '"') {
+        cell += '"';
+        index++;
+      } else if (character === '"') {
+        quoted = false;
+      } else {
+        cell += character;
+      }
+    } else if (character === '"' && cell.length === 0) {
+      quoted = true;
+    } else if (character === ",") {
+      row.push(cell);
+      cell = "";
+    } else if (character === "\n" || character === "\r") {
+      row.push(cell);
+      if (row.some(value => value.trim())) rows.push(row);
+      row = [];
+      cell = "";
+      if (character === "\r" && source[index + 1] === "\n") index++;
+    } else {
+      cell += character;
+    }
+  }
+  if (quoted) throw new Error("CSV contains an unclosed quoted field.");
+  if (cell.length || row.length) {
+    row.push(cell);
+    if (row.some(value => value.trim())) rows.push(row);
+  }
+  return rows;
+}
+
+async function readXlsxRows(file) {
+  const archive = new Uint8Array(await file.arrayBuffer());
+  const view = new DataView(archive.buffer, archive.byteOffset, archive.byteLength);
+  const readEntry = async name => {
+    let eocd = -1;
+    for (let offset = archive.length - 22; offset >= Math.max(0, archive.length - 65557); offset--) {
+      if (view.getUint32(offset, true) === 0x06054b50) { eocd = offset; break; }
+    }
+    if (eocd < 0) throw new Error("Invalid Excel workbook archive.");
+    const entries = view.getUint16(eocd + 10, true);
+    let cursor = view.getUint32(eocd + 16, true);
+    for (let index = 0; index < entries; index++) {
+      if (view.getUint32(cursor, true) !== 0x02014b50) throw new Error("Invalid Excel workbook directory.");
+      const method = view.getUint16(cursor + 10, true);
+      const compressedSize = view.getUint32(cursor + 20, true);
+      const nameLength = view.getUint16(cursor + 28, true);
+      const extraLength = view.getUint16(cursor + 30, true);
+      const commentLength = view.getUint16(cursor + 32, true);
+      const localOffset = view.getUint32(cursor + 42, true);
+      const entryName = new TextDecoder().decode(archive.subarray(cursor + 46, cursor + 46 + nameLength));
+      if (entryName === name) {
+        const localNameLength = view.getUint16(localOffset + 26, true);
+        const localExtraLength = view.getUint16(localOffset + 28, true);
+        const dataStart = localOffset + 30 + localNameLength + localExtraLength;
+        const compressed = archive.slice(dataStart, dataStart + compressedSize);
+        if (method === 0) return new TextDecoder().decode(compressed);
+        if (method !== 8 || typeof DecompressionStream === "undefined") {
+          throw new Error("This browser cannot extract this Excel file. Save it as CSV and retry.");
+        }
+        try {
+          const stream = new Blob([compressed]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+          const reader = stream.getReader();
+          const chunks = [];
+          let total = 0;
+          while (true) {
+            const part = await reader.read();
+            if (part.done) break;
+            total += part.value.length;
+            if (total > 10 * 1024 * 1024) {
+              await reader.cancel();
+              throw new Error("Excel worksheet expands beyond the 10 MB import limit.");
+            }
+            chunks.push(part.value);
+          }
+          const output = new Uint8Array(total);
+          let offset = 0;
+          for (const chunk of chunks) { output.set(chunk, offset); offset += chunk.length; }
+          return new TextDecoder().decode(output);
+        } catch (error) {
+          if (error instanceof Error && error.message.includes("10 MB")) throw error;
+          throw new Error("Could not decompress the Excel worksheet. Save it as CSV and retry.");
+        }
+      }
+      cursor += 46 + nameLength + extraLength + commentLength;
+    }
+    return null;
+  };
+  const workbookText = await readEntry("xl/workbook.xml");
+  const relationsText = await readEntry("xl/_rels/workbook.xml.rels");
+  if (!workbookText || !relationsText) throw new Error("Excel workbook is missing its sheet index.");
+  const workbook = new DOMParser().parseFromString(workbookText, "application/xml");
+  const relations = new DOMParser().parseFromString(relationsText, "application/xml");
+  const firstSheet = workbook.getElementsByTagNameNS("*", "sheet")[0];
+  const relationId = firstSheet?.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id");
+  const relation = [...relations.getElementsByTagNameNS("*", "Relationship")].find(item => item.getAttribute("Id") === relationId);
+  if (!relation) throw new Error("Excel workbook has no readable first sheet.");
+  let sheetPath = relation.getAttribute("Target").replace(/^\/+/, "");
+  if (!sheetPath.startsWith("xl/")) sheetPath = `xl/${sheetPath.replace(/^(?:\.\.\/)+/, "")}`;
+  const sheetText = await readEntry(sheetPath);
+  if (!sheetText) throw new Error("The first Excel worksheet could not be read.");
+  const sharedText = await readEntry("xl/sharedStrings.xml");
+  const shared = sharedText
+    ? [...new DOMParser().parseFromString(sharedText, "application/xml").getElementsByTagNameNS("*", "si")]
+      .map(item => item.textContent || "")
+    : [];
+  const sheet = new DOMParser().parseFromString(sheetText, "application/xml");
+  return [...sheet.getElementsByTagNameNS("*", "row")].map(row => {
+    const cells = [];
+    for (const cell of row.getElementsByTagNameNS("*", "c")) {
+      const column = cell.getAttribute("r").match(/^[A-Z]+/)?.[0] || "";
+      let columnIndex = 0;
+      for (const letter of column) columnIndex = columnIndex * 26 + letter.charCodeAt(0) - 64;
+      columnIndex--;
+      const type = cell.getAttribute("t");
+      const valueNode = cell.getElementsByTagNameNS("*", "v")[0];
+      const inlineNode = cell.getElementsByTagNameNS("*", "is")[0];
+      let value = inlineNode?.textContent || valueNode?.textContent || "";
+      if (type === "s" && value !== "") value = shared[Number(value)] || "";
+      cells[columnIndex] = value;
+    }
+    return cells.map(value => value || "");
+  });
+}
+
+async function saveBulkStaff() {
+  if (!STAFF_IMPORT_ROWS.length || STAFF_IMPORT_ROWS.some(user => user.error)) return;
+  try {
+    await apiRequest("save-staff-bulk", {
+      users: STAFF_IMPORT_ROWS.map(({ name, email, role, department, username }) =>
+        ({ name, email, role, department, username }))
+    });
+    STAFF_IMPORT_ROWS = [];
+    $("staffImportFile").value = "";
+    $("staffImportBody").replaceChildren();
+    $("staffImportPreview").classList.add("hidden");
+    $("staffImportMessage").textContent = "";
+    $("saveBulkStaffBtn").disabled = true;
+    await reloadState();
+    showToast("Staff users imported.");
   } catch (error) {
     showError(error);
   }
@@ -1019,6 +1302,8 @@ function openEditPanel({ title, fields, submitLabel = "Save", onSubmit }) {
     if (field.type === "select") {
       control = document.createElement("select");
       for (const [value, text] of field.options) control.append(new Option(text, value));
+    } else if (field.type === "textarea") {
+      control = document.createElement("textarea");
     } else {
       control = document.createElement("input");
       control.type = field.type || "text";
@@ -1034,7 +1319,7 @@ function openEditPanel({ title, fields, submitLabel = "Save", onSubmit }) {
   }
   $("editPanel").classList.remove("hidden");
   $("editPanel").scrollIntoView({ behavior: "smooth", block: "start" });
-  holder.querySelector("input, select")?.focus();
+  holder.querySelector("input, select, textarea")?.focus();
 }
 
 function closeEditPanel() {
@@ -1047,7 +1332,7 @@ async function submitEditPanel(event) {
   event.preventDefault();
   if (!EDIT_HANDLER) return;
   const values = {};
-  for (const control of $("editPanelFields").querySelectorAll("input, select")) values[control.name] = control.value.trim();
+  for (const control of $("editPanelFields").querySelectorAll("input, select, textarea")) values[control.name] = control.value.trim();
   const button = $("editPanelSubmit");
   button.disabled = true;
   try {
@@ -1065,7 +1350,25 @@ function editRoomSettings(roomCode) {
   if (!room) return;
   const privileged = isPrivilegedRoleFrontend(STATE.user.role);
   if (!privileged && room.trainer_id !== STATE.user.staff_id) return showError("You can only edit your own rooms.");
-  const fields = [{ name: "team_name", label: "Team / batch name", value: room.team_name }];
+  const dailyTest = room.daily_test;
+  const scenarioOptions = STATE.bank
+    .map(item => [item.id, `${item.driver} (${item.lang}, ${item.dept})`]);
+  const selectedDailyScenario = STATE.bank.find(item => item.id === dailyTest?.scenario_id);
+  const fields = [
+    { name: "team_name", label: "Team / batch name", value: room.team_name },
+    { name: "timer_seconds", label: "Timer per turn", type: "select", value: String(room.timer_seconds || 120),
+      options: [["60", "1 minute"], ["120", "2 minutes"], ["180", "3 minutes"], ["300", "5 minutes"]] },
+    { name: "daily_scenario_id", label: "Today's scenario (blank clears today's test)", type: "select",
+      value: dailyTest?.scenario_id || "", options: [["", "No daily scenario"], ...scenarioOptions] },
+    { name: "daily_language", label: "Today's test language", type: "select",
+      value: dailyTest?.language || selectedDailyScenario?.lang || "EN",
+      options: [["EN", "English"], ["AR", "Arabic"]] },
+    { name: "daily_timer_seconds", label: "Today's timer per turn", type: "select",
+      value: String(dailyTest?.timer_seconds || room.timer_seconds || 120),
+      options: [["60", "1 minute"], ["120", "2 minutes"], ["180", "3 minutes"], ["300", "5 minutes"]] },
+    { name: "daily_rules", label: "Today's rules / instructions", type: "textarea",
+      value: dailyTest?.rules?.instructions || "", placeholder: "Shown to trainees before the test" }
+  ];
   if (privileged) {
     fields.push({ name: "department", label: "Department", type: "select", value: room.department,
       options: [["Customer Care", "Customer Care"], ["Universal", "Universal"]] });
@@ -1076,10 +1379,19 @@ function editRoomSettings(roomCode) {
     title: `Edit room ${roomCode}`, fields,
     onSubmit: async values => {
       if (!values.team_name) throw new Error("Team / batch name is required.");
-      await apiRequest("update-room", { room_code: roomCode, ...values });
+      await apiRequest("update-room", {
+        room_code: roomCode,
+        ...values,
+        timer_seconds: Number(values.timer_seconds),
+        daily_timer_seconds: Number(values.daily_timer_seconds)
+      });
       await reloadState();
       showToast("Room updated.");
     }
+  });
+  $("ep_daily_scenario_id").addEventListener("change", event => {
+    const scenario = STATE.bank.find(item => item.id === event.target.value);
+    if (scenario) $("ep_daily_language").value = scenario.lang;
   });
 }
 

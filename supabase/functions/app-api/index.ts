@@ -58,6 +58,7 @@ async function checked<T>(
         ? "That user number is already assigned to someone else."
         : "That value is already in use. Choose a different one.");
     }
+    if (error.code === "23503") fail(409, "This account is still referenced by another record and cannot be deleted yet.");
     if (error.code === "P0002") fail(404, "Record not found.");
     if (error.code === "22023") fail(400, error.message);
     fail(500, "Database operation failed. Check the Edge Function logs.");
@@ -210,8 +211,8 @@ function phoneValue(value: unknown): string {
 }
 
 const traineeFields = "trainee_id,user_number,full_name,room_code,team_name,department,trainer_id,trainer_name,work_email,phone_number,talabat_email,last_talabat_reminder_at,active,access_restricted,joined_at";
-const resultFields = "id,trainee_id,session_date,created_at,full_name,room_code,team_name,department,trainer_id,scenario_id,accuracy,score,typing_errors,duration_seconds,timer_minutes,scenario_session_id,completed_turns,verification_status,anomalous_reason";
-const roomFields = "room_code,team_name,department,trainer_id,trainer_name,active,created_at";
+const resultFields = "id,trainee_id,session_date,created_at,full_name,room_code,team_name,department,trainer_id,scenario_id,accuracy,score,typing_errors,duration_seconds,timer_minutes,scenario_session_id,completed_turns,timed_out_turns,test_language,room_test_date,rules_snapshot,verification_status,anomalous_reason";
+const roomFields = "room_code,team_name,department,trainer_id,trainer_name,timer_seconds,active,created_at";
 const scenarioFields = "id,dept,channel,lang,driver,partner,greeting,turns,created_at";
 const sessionFields = "*";
 
@@ -224,7 +225,7 @@ async function traineeById(db: SupabaseClient, traineeId: string) {
 
 async function staffById(db: SupabaseClient, staffId: string) {
   const row = await checked<any>(db.from("staff")
-    .select("staff_id,user_number,name,role,department,active,access_restricted")
+    .select("staff_id,user_number,name,role,department,login_email,active,access_restricted")
     .eq("staff_id", staffId).maybeSingle());
   if (!row || !row.active || !["admin", "site_manager", "trainer"].includes(row.role)) {
     fail(401, "Staff account is inactive or no longer exists.");
@@ -268,7 +269,7 @@ function makeStore(db: SupabaseClient): SessionStore {
     },
     async getTurns(sessionId) {
       return await checked<TurnRow[]>(db.from("scenario_turns")
-        .select("session_id,turn_index,submitted_at,typed_text,accuracy,edit_distance,char_count,elapsed_ms,client_signals")
+        .select("session_id,turn_index,submitted_at,typed_text,accuracy,edit_distance,char_count,elapsed_ms,client_signals,timed_out")
         .eq("session_id", sessionId).order("turn_index"));
     },
     async insertTurn(row) {
@@ -300,6 +301,15 @@ function makeDeps(db: SupabaseClient): Deps {
   return {
     store: makeStore(db),
     now: () => Date.now(),
+    async getRoomTest(roomCode) {
+      return await checked<any>(db.from("room_daily_tests").select("test_date,scenario_id,language,timer_seconds,rules")
+        .eq("room_code", roomCode).eq("test_date", cairoDate(Date.now())).maybeSingle());
+    },
+    async getRoomTimer(roomCode) {
+      const room = await checked<any>(db.from("batch_rooms").select("timer_seconds")
+        .eq("room_code", roomCode).eq("active", true).maybeSingle());
+      return room ? Number(room.timer_seconds) : null;
+    },
     async getScenario(id) {
       const builtin = builtinById.get(id);
       if (builtin) return builtin;
@@ -357,9 +367,13 @@ async function loadState(db: SupabaseClient, claims: Record<string, unknown>) {
     const lastReminder = trainee.last_talabat_reminder_at ? Date.parse(trainee.last_talabat_reminder_at) : 0;
     // Read-only: a refresh never consumes the reminder. It is hidden for 3 days only after the user dismisses it.
     const showReminder = !trainee.talabat_email && (!lastReminder || Date.now() - lastReminder >= 3 * 86400000);
-    const [history, bank] = await Promise.all([
+    const [history, bank, room, dailyTest] = await Promise.all([
       getTraineeHistory(db, trainee.trainee_id),
-      customScenarios(db, trainee.department)
+      customScenarios(db, trainee.department),
+      checked<any>(db.from("batch_rooms").select("timer_seconds")
+        .eq("room_code", trainee.room_code).maybeSingle()),
+      checked<any>(db.from("room_daily_tests").select("test_date,scenario_id,language,timer_seconds,rules")
+        .eq("room_code", trainee.room_code).eq("test_date", cairoDate(Date.now())).maybeSingle())
     ]);
     return {
       mode: "trainee",
@@ -371,6 +385,8 @@ async function loadState(db: SupabaseClient, claims: Record<string, unknown>) {
         talabat_email: trainee.talabat_email || "", talabat_email_reminder: showReminder,
         access_restricted: Boolean(trainee.access_restricted)
       },
+      timer_seconds: dailyTest?.timer_seconds || room?.timer_seconds || 120,
+      dailyTest,
       bank,
       myHistory: history,
       myToday: traineeDailySummary(history)
@@ -391,7 +407,7 @@ async function loadState(db: SupabaseClient, claims: Record<string, unknown>) {
     canManageAll
       ? (() => {
         let query = db.from("staff")
-          .select("staff_id,user_number,name,role,department,active,access_restricted,created_at")
+          .select("staff_id,user_number,name,role,department,login_email,active,access_restricted,created_at")
           .order("name");
         if (!isPrimaryAdmin) {
           query = query.in("role", staff.role === "admin" ? ["trainer", "site_manager"] : ["trainer"]);
@@ -401,6 +417,14 @@ async function loadState(db: SupabaseClient, claims: Record<string, unknown>) {
       : Promise.resolve([])
   ]);
   const roomCodes = rooms.map(room => room.room_code);
+  const dailyTests = roomCodes.length
+    ? await checked<any[]>(db.from("room_daily_tests")
+      .select("room_code,test_date,scenario_id,language,timer_seconds,rules")
+      .in("room_code", roomCodes).eq("test_date", cairoDate(Date.now())))
+    : [];
+  for (const room of rooms) {
+    room.daily_test = dailyTests.find(item => item.room_code === room.room_code) || null;
+  }
   let trainees: any[] = [];
   let logs: any[] = [];
   if (canManageAll) {
@@ -506,24 +530,36 @@ async function handleTraineeLogin(db: SupabaseClient, body: Record<string, unkno
 }
 
 async function handleStaffLogin(db: SupabaseClient, body: Record<string, unknown>, request: Request) {
-  const code = text(body.staff_code, "Staff code", 100);
+  const username = text(body.username || body.staff_code, "Username", 100);
+  const email = emailValue(body.email, "Email");
   const ipBucket = await bucketHash("staff-login-ip", clientAddress(request));
   await limitPeek([{ hash: ipBucket, max: 20 }]);
-  const matches = await checked<any[]>(db.from("staff").select("staff_id,name,role,department,active,access_restricted")
-    .eq("staff_code", code).limit(2));
-  if (matches.length > 1) fail(409, "Staff code is ambiguous. Ask an admin to make staff codes unique.");
+  const lookups = [
+    db.from("staff").select("staff_id,name,role,department,login_email,active,access_restricted").eq("staff_code", username).limit(2),
+    db.from("staff").select("staff_id,name,role,department,login_email,active,access_restricted").eq("staff_id", username).limit(2)
+  ];
+  if (/^\d+$/.test(username) && Number.isSafeInteger(Number(username))) {
+    lookups.push(db.from("staff").select("staff_id,name,role,department,login_email,active,access_restricted")
+      .eq("user_number", Number(username)).limit(2));
+  }
+  const matches = (await Promise.all(lookups.map(query => checked<any[]>(query))))
+    .flat()
+    .filter((row, index, rows) => rows.findIndex(item => item.staff_id === row.staff_id) === index);
+  if (matches.length > 1) fail(409, "Username matches more than one staff account. Use the assigned User ID.");
   const staff = matches[0] || null;
   if (staff && !staff.active) fail(403, "Staff account is inactive.");
-  if (!staff && adminStaffCode && code === adminStaffCode) {
+  if (!staff && adminStaffCode && username === adminStaffCode && !email) {
     await limitReset(ipBucket);
     return await issueState(db, {
       type: "staff", staff_id: "system-admin", role: "admin",
       name: "System Admin", department: "ALL", system_admin: true
     });
   }
-  if (!staff) {
+  if (!staff || (staff.login_email
+    ? email !== String(staff.login_email).toLowerCase()
+    : Boolean(email))) {
     await limitFail([ipBucket]);
-    fail(401, "Invalid staff code.");
+    fail(401, "Check your username and email and try again.");
   }
   await limitReset(ipBucket);
   return await issueState(db, { type: "staff", staff_id: staff.staff_id });
@@ -614,6 +650,8 @@ async function handleAction(request: Request, body: Record<string, unknown>) {
     const canManageAll = isPrivilegedRole(user.role);
     const roomCode = optionalText(body.room_code, 32).toUpperCase();
     const teamName = text(body.team_name, "Team name", 120);
+    const timerSeconds = Number(body.timer_seconds ?? 120);
+    if (![60, 120, 180, 300].includes(timerSeconds)) fail(400, "Room timer must be 1, 2, 3, or 5 minutes per turn.");
     const department = canManageAll ? text(body.department, "Department", 32) : user.department;
     if (!DEPARTMENTS.includes(department)) fail(400, "Invalid department.");
     let trainerId = user.staff_id;
@@ -644,7 +682,7 @@ async function handleAction(request: Request, body: Record<string, unknown>) {
       }
       await checked(adminDb.from("batch_rooms").insert({
         room_code: candidate, team_name: teamName, department, trainer_id: trainerId,
-        trainer_name: trainerName, active: true
+        trainer_name: trainerName, timer_seconds: timerSeconds, active: true
       }));
       return await loadState(adminDb, claims);
     }
@@ -654,14 +692,47 @@ async function handleAction(request: Request, body: Record<string, unknown>) {
         .select("room_code").eq("room_code", roomCode).eq("trainer_id", user.staff_id).maybeSingle());
       if (!ownedRoom) fail(403, "You can only edit your own rooms.");
     }
-    const updates: Record<string, unknown> = { team_name: teamName };
-    if (canManageAll) Object.assign(updates, { department, trainer_id: trainerId, trainer_name: trainerName });
+    let dailyConfig: Record<string, unknown> | null | undefined;
+    const testDate = cairoDate(Date.now());
+    if (Object.hasOwn(body, "daily_scenario_id")) {
+      const dailyScenarioId = optionalText(body.daily_scenario_id, 160);
+      if (!dailyScenarioId) {
+        dailyConfig = null;
+      } else {
+        const scenario = await makeDeps(adminDb).getScenario(dailyScenarioId);
+        if (!scenario || scenario.dept !== department) fail(400, "Choose a scenario assigned to this room's department.");
+        const language = text(body.daily_language || scenario.lang || "", "Daily test language", 2);
+        if (!["AR", "EN"].includes(language) || (scenario.lang && scenario.lang !== language)) {
+          fail(400, "Daily test language must match the selected scenario.");
+        }
+        const dailyTimer = Number(body.daily_timer_seconds ?? timerSeconds);
+        if (![60, 120, 180, 300].includes(dailyTimer)) fail(400, "Daily test timer must be 1, 2, 3, or 5 minutes per turn.");
+        const instructions = optionalText(body.daily_rules, 2000);
+        dailyConfig = {
+          room_code: roomCode, test_date: testDate, scenario_id: dailyScenarioId,
+          language, timer_seconds: dailyTimer,
+          rules: instructions ? { instructions } : {},
+          updated_by: user.staff_id, updated_at: new Date().toISOString()
+        };
+      }
+    }
+    const updates: Record<string, unknown> = { team_name: teamName, timer_seconds: timerSeconds };
+    const traineeUpdates: Record<string, unknown> = { team_name: teamName };
+    if (canManageAll) {
+      Object.assign(updates, { department, trainer_id: trainerId, trainer_name: trainerName });
+      Object.assign(traineeUpdates, { department, trainer_id: trainerId, trainer_name: trainerName });
+    }
     let updateRoom = adminDb.from("batch_rooms").update(updates).eq("room_code", roomCode);
     if (!canManageAll) updateRoom = updateRoom.eq("trainer_id", user.staff_id);
     await checked(updateRoom);
-    let updateTrainees = adminDb.from("trainees").update(updates).eq("room_code", roomCode);
+    let updateTrainees = adminDb.from("trainees").update(traineeUpdates).eq("room_code", roomCode);
     if (!canManageAll) updateTrainees = updateTrainees.eq("trainer_id", user.staff_id);
     await checked(updateTrainees);
+    if (dailyConfig === null) {
+      await checked(adminDb.from("room_daily_tests").delete().eq("room_code", roomCode).eq("test_date", testDate));
+    } else if (dailyConfig) {
+      await checked(adminDb.from("room_daily_tests").upsert(dailyConfig, { onConflict: "room_code,test_date" }));
+    }
     return await loadState(adminDb, claims);
   }
 
@@ -691,7 +762,8 @@ async function handleAction(request: Request, body: Record<string, unknown>) {
     const actor = { system_admin: isSystemAdmin, role: String(user.role) };
     const staffId = optionalText(body.staff_id, 64);
     const name = text(body.name, "Name", 160);
-    const code = optionalText(body.staff_code, 100);
+    const code = optionalText(body.staff_code || body.username, 100);
+    const email = emailValue(body.email, "Email");
     const role = text(body.role, "Role", 16).toLowerCase();
     const department = text(body.department, "Department", 32);
     if (!["admin", "site_manager", "trainer"].includes(role) ||
@@ -702,7 +774,7 @@ async function handleAction(request: Request, body: Record<string, unknown>) {
     if (!canManageStaffRole(actor, role)) {
       fail(403, "You cannot create or edit accounts with that role. Admins manage Site Managers and Trainers; only the main admin manages Admins.");
     }
-    if (!staffId && !code) fail(400, "Staff code is required for a new account.");
+    if (!staffId && !email) fail(400, "Email is required for a new staff account.");
     if (staffId) {
       const existing = await checked<any>(adminDb.from("staff")
         .select("staff_id,role").eq("staff_id", staffId).maybeSingle());
@@ -714,16 +786,88 @@ async function handleAction(request: Request, body: Record<string, unknown>) {
       if (staffId) duplicateQuery = duplicateQuery.neq("staff_id", staffId);
       if ((await checked<any[]>(duplicateQuery.limit(1))).length) fail(409, "Staff code is already assigned.");
     }
+    if (email) {
+      let duplicateQuery = adminDb.from("staff").select("staff_id").eq("login_email", email);
+      if (staffId) duplicateQuery = duplicateQuery.neq("staff_id", staffId);
+      if ((await checked<any[]>(duplicateQuery.limit(1))).length) fail(409, "Email is already assigned to a staff account.");
+    }
     if (staffId) {
       const updates: Record<string, string> = { name, role, department };
       if (code) updates.staff_code = code;
+      if (email) updates.login_email = email;
       await checked(adminDb.from("staff").update(updates).eq("staff_id", staffId));
     } else {
       await checked(adminDb.from("staff").insert({
         staff_id: `STF_${crypto.randomUUID().slice(0, 8)}`, name, role, department,
-        staff_code: code, active: true, access_restricted: false
+        staff_code: code || null, login_email: email, active: true, access_restricted: false
       }));
     }
+    return await loadState(adminDb, claims);
+  }
+
+  if (action === "save-staff-bulk") {
+    if (claims.type !== "staff" || !isPrivilegedRole(user.role)) fail(403, "Admin or Site Manager permission required.");
+    if (!Array.isArray(body.users) || body.users.length < 1 || body.users.length > 300) {
+      fail(400, "Upload between 1 and 300 users at a time.");
+    }
+    const actor = { system_admin: isSystemAdmin, role: String(user.role) };
+    const seenEmails = new Set<string>();
+    const seenCodes = new Set<string>();
+    const rows = body.users.map((raw: any, index: number) => {
+      const row = raw && typeof raw === "object" ? raw as Record<string, unknown> : {};
+      const name = text(row.name, `Row ${index + 1} name`, 160);
+      const role = text(row.role || "trainer", `Row ${index + 1} role`, 16).toLowerCase();
+      const department = text(row.department || user.department, `Row ${index + 1} department`, 32);
+      const email = emailValue(row.email, `Row ${index + 1} email`, true);
+      const code = optionalText(row.username || row.staff_code, 100);
+      if (!["admin", "site_manager", "trainer"].includes(role) ||
+          ![...DEPARTMENTS, "ALL"].includes(department) ||
+          (role === "trainer" && department === "ALL")) {
+        fail(400, `Row ${index + 1} has an invalid role or department.`);
+      }
+      if (!canManageStaffRole(actor, role)) fail(403, `You cannot import the role in row ${index + 1}.`);
+      if (seenEmails.has(email)) fail(400, `Email is repeated in row ${index + 1}.`);
+      seenEmails.add(email);
+      if (code) {
+        if (seenCodes.has(code.toLowerCase())) fail(400, `Username is repeated in row ${index + 1}.`);
+        seenCodes.add(code.toLowerCase());
+      }
+      return {
+        staff_id: `STF_${crypto.randomUUID().slice(0, 8)}`,
+        name, role, department, login_email: email, staff_code: code || null,
+        active: true, access_restricted: false
+      };
+    });
+    await checked(adminDb.from("staff").insert(rows));
+    return await loadState(adminDb, claims);
+  }
+
+  if (action === "delete-user") {
+    if (claims.type !== "staff") fail(403, "Staff permission required.");
+    const userType = text(body.user_type, "User type", 16);
+    const targetId = text(body.target_id, "User", 64);
+    if (userType === "staff") {
+      if (!isPrivilegedRole(user.role)) fail(403, "Admin or Site Manager permission required.");
+      const target = await checked<any>(adminDb.from("staff")
+        .select("staff_id,role").eq("staff_id", targetId).maybeSingle());
+      if (!target) fail(404, "Staff account not found.");
+      if (target.staff_id === user.staff_id) fail(403, "You cannot delete your own account.");
+      if (!canManageStaffRole({ system_admin: isSystemAdmin, role: String(user.role) }, target.role)) {
+        fail(403, "You cannot manage that account.");
+      }
+    } else if (userType === "trainee") {
+      if (!UUID.test(targetId)) fail(400, "Trainee is invalid.");
+      if (!isPrivilegedRole(user.role)) {
+        const target = await checked<any>(adminDb.from("trainees")
+          .select("trainee_id,trainer_id").eq("trainee_id", targetId).maybeSingle());
+        if (!target || target.trainer_id !== user.staff_id) fail(403, "You can only delete trainees in your own rooms.");
+      }
+    } else {
+      fail(400, "Invalid user type.");
+    }
+    await checked(adminDb.rpc("delete_managed_user", {
+      p_user_type: userType, p_target_id: targetId
+    }));
     return await loadState(adminDb, claims);
   }
 
