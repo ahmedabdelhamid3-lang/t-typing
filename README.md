@@ -48,6 +48,7 @@ tests/                  state-machine and parity tests (Node 22.18+ / 24, or Den
 3. `supabase-role-time-migration.sql`
 4. `supabase-03-hardening.sql`
 5. `supabase-05-platform-upgrade.sql`
+6. `supabase-06-staff-auth.sql`   (staff status/site/scope/title/login mode, lower-cased e-mails, private `staff_credentials`)
 
 All are idempotent and wrapped in a transaction. The platform upgrade keeps RLS enabled, grants the new table/function
 to `service_role` only, preserves anonymized score rows when a trainee is deleted, and leaves assigned rooms intact when a staff member
@@ -62,6 +63,9 @@ the National ID hashing step below.
 | `NATIONAL_ID_PEPPER` | 32+ chars. HMAC key for National ID hashes. **Set once and back it up: changing it makes every stored hash unmatchable.** |
 | `ADMIN_STAFF_CODE` | Login code of the main (system) admin. Only this account manages Admin accounts. |
 | `APP_ORIGIN` | Allowed browser origin, e.g. `https://ahmedabdelhamid3-lang.github.io` (no path). |
+| `GOOGLE_CLIENT_ID` | Optional. OAuth client ID for Google Workspace sign-in. Also set `window.GOOGLE_CLIENT_ID` in `config.js` (public value) to show the button. |
+| `GOOGLE_HOSTED_DOMAIN` | Optional but recommended with the above, e.g. `talabat.com`. Tokens from other domains are rejected. |
+| `RESEND_API_KEY`, `MAIL_FROM` | Optional. Send reset codes and temporary passwords by e-mail through Resend. Without them nothing is e-mailed; admins hand over temporary passwords themselves and reset codes cannot be delivered. |
 
 `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` are provided by Supabase automatically. The function refuses to start
 without the secrets above.
@@ -86,11 +90,33 @@ matches (a test fails if they drift).
 
 ### 5. Verify the main admin and provision staff
 
-Open the main URL and expand **Staff sign in**. Use `ADMIN_STAFF_CODE` as the username with no email to sign in as the
-main admin. Provision staff with their email and optional username/code in Users Management. New staff sign in with
-username (or assigned User ID) plus email; existing staff rows without a provisioned email can continue using their
-legacy code alone. Trainees keep the existing National ID authentication to avoid invalidating existing accounts. No
-password credential/reset flow existed in the schema, so this migration does not invent or silently assign passwords.
+Open the main URL, expand **Staff sign in > Main admin code** and enter `ADMIN_STAFF_CODE`. In Staff Management create each user
+with e-mail, role, **site**, title and sign-in methods. The temporary password is shown once to the creating admin (and e-mailed
+when mail is configured). **Existing staff rows have no credentials after migration 06:** use **Temporary password** on each
+row (or let them use Google Workspace) before they can sign in; Site Managers also need a **site** assigned or they can manage nobody.
+
+## Staff authentication and authorisation
+
+`supabase/functions/app-api/auth.ts` holds every rule as pure functions (shared by the function and the tests); `index.ts` only
+does storage, HTTP, rate limiting and mail.
+
+* **Profile** (`staff`): lower-cased unique e-mail, `status` ('Active' required to authenticate; kept in step with `active` by a trigger),
+  `role`, `department`, `site`, `scope` ('site' or 'all'), `title`, `login_mode` (`workspace` | `password` | `both`, default `both`).
+* **Credentials** (`staff_credentials`, service_role only, never selected into any response): PBKDF2-SHA256 hash, `must_change`,
+  `initial_consumed`, `credential_version`, keyed hash of the reset code, its expiry and attempt counter. Profile updates are
+  whitelisted (`sanitizeProfileUpdate`) and live in another table, so editing a profile or changing the e-mail never touches them.
+* **Sign-in**: Google Workspace (server verifies Google's ID token: audience, issuer, expiry, verified e-mail, hosted domain), e-mail +
+  password, or the main admin code. A method the account's `login_mode` does not allow is refused. Failures are generic and rate-limited per IP and per e-mail.
+* **Temporary password**: issued by an admin, shown once, works for one sign-in only. That sign-in yields a 15-minute session that can
+  only call `change-password`. The password is marked consumed before the session exists, so it cannot be replayed; the new password must differ.
+* **Reset**: `request-password-reset` always answers the same message; the one-time code is stored only as a keyed hash, expires after
+  30 minutes, is consumed on success, on expiry and after 5 wrong guesses, and a newer code replaces the older one. A weak new password does not consume it.
+* **Sessions**: HMAC-signed with `APP_SESSION_SECRET`, 8 hours, and re-checked on every request against the live staff row (must be Active)
+  and `credential_version` (a password change or reset ends older sessions).
+* **Authorisation** (`canManageUser`): anything involving the `admin` role or all-site scope needs the main admin; Admins manage Site Managers and
+  Trainers in every site; Site Managers manage Trainers of their own site only, cannot move users to another site, promote anyone, or change their own role, site or permissions.
+* **Reset links**: the client reads `?reset=` only through `TextUtil.safeResetCode` (letters and digits only), assigns it with `.value`, and removes it
+  from the address bar. Nothing from the query string is placed into inline script or `innerHTML`; the app has no server-side templates.
 
 The root URL opens the trainee sign-in directly; staff access is secondary. A `?room=RM-...` invite opens the trainee
 join flow for that persistent batch room. Users Management supports single entry and validated `.xlsx` / `.csv` preview

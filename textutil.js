@@ -44,7 +44,18 @@
       .format(new Date(ms == null ? Date.now() : ms));
   }
 
-  var api = { normalize: normalize, levenshtein: levenshtein, scoreTurn: scoreTurn, cairoDate: cairoDate };
+  /* Same rules as escapeHtmlAttr / safeResetCodeFromQuery in supabase/functions/app-api/auth.ts (parity-tested). */
+  function escapeAttr(value) {
+    return String(value == null ? "" : value).replace(/[&<>"'`=\/]/g, function (ch) { return "&#" + ch.charCodeAt(0) + ";"; });
+  }
+
+  function safeResetCode(search) {
+    var raw = new URLSearchParams(search).get("reset") || "";
+    return /^[A-Za-z0-9]{6,32}$/.test(raw) ? raw : "";
+  }
+
+  var api = { normalize: normalize, levenshtein: levenshtein, scoreTurn: scoreTurn, cairoDate: cairoDate,
+    escapeAttr: escapeAttr, safeResetCode: safeResetCode };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.TextUtil = api;
 })(typeof globalThis !== "undefined" ? globalThis : this);

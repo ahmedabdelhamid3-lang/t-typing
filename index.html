@@ -15,6 +15,7 @@
   </div>
   <div class="topbar-actions">
     <span id="whoAmI" class="who hidden"></span>
+    <button class="btn btn-outline btn-sm hidden" id="changePwBtn" type="button">Change password</button>
     <button class="btn btn-dark btn-sm hidden" id="signOutBtn" type="button" data-i18n="app.signOut">Switch User / Sign Out</button>
   </div>
 </div>
@@ -53,16 +54,60 @@
     <details id="gateStaff" class="registration-details staff-login-details">
       <summary>Staff sign in</summary>
       <h3 class="tight">Trainer &amp; Admin Sign In</h3>
-      <p class="hint">Use the username or assigned User ID and email provisioned by your administrator. Existing code-only accounts may leave email blank.</p>
-      <label for="sUsername">Username / User ID / Staff Code</label>
-      <input type="text" id="sUsername" autocomplete="username" placeholder="Enter username or assigned User ID">
-      <label for="sEmail">Email (new staff accounts)</label>
-      <input type="email" id="sEmail" autocomplete="email" placeholder="name@example.com">
-      <button class="btn btn-dark btn-block" id="staffBtn" type="button">Sign In</button>
+      <div id="googleSignInWrap" class="hidden">
+        <div id="googleBtn"></div>
+        <p class="hint">Or sign in with your email and password.</p>
+      </div>
+      <form id="staffForm">
+        <label for="sEmail">Email</label>
+        <input type="email" id="sEmail" autocomplete="username" placeholder="name@talabat.com">
+        <label for="sPassword">Password</label>
+        <input type="password" id="sPassword" autocomplete="current-password">
+        <button class="btn btn-dark btn-block" id="staffBtn" type="submit">Sign in</button>
+      </form>
+      <p class="hint"><button class="btn btn-outline btn-sm" id="forgotBtn" type="button" aria-expanded="false" aria-controls="resetForm">Forgot password?</button></p>
+      <form id="resetForm" class="hidden">
+        <p class="hint">Enter your email above and request a one-time code. It works once and expires in 30 minutes.</p>
+        <button class="btn btn-outline btn-sm" id="sendResetBtn" type="button">E-mail me a reset code</button>
+        <label for="rCode">Reset code</label>
+        <input type="text" id="rCode" autocomplete="one-time-code" maxlength="32" spellcheck="false">
+        <label for="rNewPassword">New password</label>
+        <input type="password" id="rNewPassword" autocomplete="new-password">
+        <small class="field-help">At least 10 characters, with letters and a number.</small>
+        <button class="btn btn-dark btn-block" id="resetBtn" type="submit">Set new password</button>
+      </form>
+      <details class="registration-details">
+        <summary>Main admin code</summary>
+        <label for="sAdminCode">Admin code</label>
+        <input type="password" id="sAdminCode" autocomplete="off">
+        <button class="btn btn-outline btn-block" id="adminCodeBtn" type="button">Sign in as main admin</button>
+      </details>
     </details>
 
     <p class="security-note" data-i18n="gate.privacy">Your National ID is used only for registration/sign-in and is never shown in your profile or reports. It is stored only as a salted hash.</p>
     <div id="gateErr" class="gate-error" role="alert"></div>
+  </div>
+
+  <!-- First sign-in with a temporary password, or a voluntary change -->
+  <div id="changePwCard" class="card gate-card hidden" role="dialog" aria-labelledby="changePwTitle">
+    <h3 id="changePwTitle" class="tight">Choose a new password</h3>
+    <p class="hint" id="changePwHint">Your temporary password has been used. Set a new password to continue.</p>
+    <form id="changePwForm">
+      <div id="currentPwWrap" class="hidden">
+        <label for="cpCurrent">Current password</label>
+        <input type="password" id="cpCurrent" autocomplete="current-password">
+      </div>
+      <label for="cpNew">New password</label>
+      <input type="password" id="cpNew" autocomplete="new-password">
+      <label for="cpConfirm">Confirm new password</label>
+      <input type="password" id="cpConfirm" autocomplete="new-password">
+      <small class="field-help">At least 10 characters, with letters and a number.</small>
+      <div class="button-row">
+        <button class="btn" id="cpSubmit" type="submit">Save password</button>
+        <button class="btn btn-outline hidden" id="cpCancel" type="button">Cancel</button>
+      </div>
+    </form>
+    <div id="cpErr" class="gate-error" role="alert"></div>
   </div>
 
   <!-- ================= MAIN PORTAL ================= -->
@@ -290,13 +335,29 @@
           <div><label for="stRole">Role</label><select id="stRole"><option value="trainer">Trainer</option></select></div>
           <div><label for="stDept">Department</label><select id="stDept"><option value="Customer Care">Customer Care</option><option value="Universal">Universal</option><option value="ALL">ALL</option></select></div>
           <div>
-            <label for="stCode">Username / Staff Login Code (optional; User ID can be used)</label>
+            <label for="stCode">Username (optional, legacy)</label>
             <div class="input-with-button">
-              <input type="password" id="stCode" autocomplete="new-password" placeholder="Set or rotate login code">
+              <input type="text" id="stCode" autocomplete="off" placeholder="Not used for sign-in">
               <button class="btn btn-dark btn-sm" type="button" id="autoCodeBtn">Auto</button>
             </div>
           </div>
-          <div><label for="stEmail">Login Email *</label><input type="email" id="stEmail" autocomplete="email" placeholder="name@example.com"></div>
+          <div><label for="stEmail">Login Email *</label><input type="email" id="stEmail" autocomplete="off" placeholder="name@example.com"></div>
+          <div><label for="stSite">Site *</label><input type="text" id="stSite" autocomplete="off" placeholder="e.g. Cairo"></div>
+          <div><label for="stTitle">Title</label><input type="text" id="stTitle" autocomplete="off" placeholder="e.g. Senior Trainer"></div>
+          <div>
+            <label for="stLoginMode">Sign-in methods</label>
+            <select id="stLoginMode">
+              <option value="both">Google Workspace or password</option>
+              <option value="workspace">Google Workspace only</option>
+              <option value="password">Email + password only</option>
+            </select>
+          </div>
+        </div>
+        <div id="initialPwBox" class="invite-banner hidden" role="status">
+          <strong>Temporary password for <span id="initialPwFor"></span></strong>
+          <p>Shown once. Share it privately; it works for one sign-in and the user must then choose a new password.</p>
+          <code id="initialPwValue" class="code-pill"></code>
+          <button class="btn btn-outline btn-sm" type="button" id="initialPwDismiss">Hide</button>
         </div>
         <div id="stNumberWrap" class="hidden"><label for="stUserNumber">User Number (existing user only)</label><input type="number" id="stUserNumber" min="1" step="1"></div>
         <button class="btn" type="button" id="saveStaffBtn">Save User</button>

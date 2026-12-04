@@ -4,9 +4,20 @@ import {
   ApiError, completeSession, fail, finalizeSession, startSession, submitTurn, sweepExpired
 } from "./engine.ts";
 import type { Deps, ResultRow, Scenario, SessionRow, SessionStore, TraineeInfo, TurnRow } from "./engine.ts";
-import { cairoDate, canManageStaffRole, dailySummary, secureRoomSuffix } from "./logic.ts";
+import { cairoDate, dailySummary, secureRoomSuffix } from "./logic.ts";
+import {
+  FORCED_CHANGE_SESSION_SECONDS, actionAllowedForSession, afterFailedReset, canManageUser, changePassword,
+  consumeResetCode, emptyCredentials, isActiveStaff, issueInitialPassword, issueResetCode, loginMethodAllowed,
+  normalizeEmail, normalizeLoginMode, passwordLogin, sanitizeProfileUpdate, sessionStillValid, signToken, verifyToken,
+  workspaceEmailFromTokenInfo
+} from "./auth.ts";
+import type { Actor, Credentials } from "./auth.ts";
 
 const supabaseUrl = Deno.env.get("SUPABASE_URL");
+const googleClientId = Deno.env.get("GOOGLE_CLIENT_ID") || "";
+const googleHostedDomain = (Deno.env.get("GOOGLE_HOSTED_DOMAIN") || "").toLowerCase();
+const resendApiKey = Deno.env.get("RESEND_API_KEY") || "";
+const mailFrom = Deno.env.get("MAIL_FROM") || "";
 const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
 const sessionSecret = Deno.env.get("APP_SESSION_SECRET");
 const nationalIdPepper = Deno.env.get("NATIONAL_ID_PEPPER");
@@ -97,29 +108,13 @@ async function nationalIdHash(nationalId: string): Promise<string> {
   return await hmacBase64Url(nationalIdPepper!, `national-id|${nationalId}`);
 }
 
-async function signSession(claims: Record<string, unknown>): Promise<string> {
-  const payload = base64Url(new TextEncoder().encode(JSON.stringify({
-    ...claims, exp: Math.floor(Date.now() / 1000) + sessionLifetimeSeconds
-  })));
-  const signature = await crypto.subtle.sign("HMAC", await hmacKey(), new TextEncoder().encode(payload));
-  return `${payload}.${base64Url(new Uint8Array(signature))}`;
+async function signSession(claims: Record<string, unknown>, ttlSeconds = sessionLifetimeSeconds): Promise<string> {
+  return await signToken(sessionSecret!, claims, Date.now(), ttlSeconds);
 }
 
 async function readSession(request: Request): Promise<Record<string, unknown>> {
-  const token = request.headers.get("x-app-session") || "";
-  const [payload, signature, extra] = token.split(".");
-  if (!payload || !signature || extra) fail(401, "Session expired. Please sign in again.");
-  const valid = await crypto.subtle.verify(
-    "HMAC", await hmacKey(), fromBase64Url(signature), new TextEncoder().encode(payload)
-  );
-  if (!valid) fail(401, "Invalid session. Please sign in again.");
-  let claims: Record<string, unknown>;
-  try {
-    claims = JSON.parse(new TextDecoder().decode(fromBase64Url(payload)));
-  } catch {
-    fail(401, "Invalid session. Please sign in again.");
-  }
-  if (Number(claims.exp) <= Math.floor(Date.now() / 1000)) fail(401, "Session expired. Please sign in again.");
+  const claims = await verifyToken(sessionSecret!, request.headers.get("x-app-session") || "", Date.now());
+  if (!claims) fail(401, "Session expired. Please sign in again.");
   if (claims.type !== "trainee" && claims.type !== "staff") fail(401, "Invalid session.");
   return claims;
 }
@@ -204,6 +199,14 @@ function emailValue(value: unknown, name: string, required = false): string {
   return email;
 }
 
+/** Site names are plain labels; no wildcard characters so they are safe in case-insensitive comparisons. */
+function siteValue(value: unknown): string {
+  const site = typeof value === "string" ? value.trim().replace(/\s+/g, " ") : "";
+  if (!site) return "";
+  if (site.length > 60 || !/^[\p{L}\p{N} .\-]+$/u.test(site)) fail(400, "Site may contain letters, numbers, spaces, dots and dashes only.");
+  return site;
+}
+
 function phoneValue(value: unknown): string {
   const phone = text(value, "Phone Number", 32).replace(/[\s().-]/g, "");
   if (!/^\+?\d{7,15}$/.test(phone)) fail(400, "Enter a valid phone number (7 to 15 digits).");
@@ -223,14 +226,53 @@ async function traineeById(db: SupabaseClient, traineeId: string) {
   return row; // restricted trainees may sign in and read results; start-scenario-session refuses them
 }
 
+// Profile columns only. Credential data lives in staff_credentials and is never selected here.
+const STAFF_PROFILE = "staff_id,user_number,name,role,department,site,scope,title,login_mode,login_email,status,active,access_restricted";
+
 async function staffById(db: SupabaseClient, staffId: string) {
-  const row = await checked<any>(db.from("staff")
-    .select("staff_id,user_number,name,role,department,login_email,active,access_restricted")
-    .eq("staff_id", staffId).maybeSingle());
-  if (!row || !row.active || !["admin", "site_manager", "trainer"].includes(row.role)) {
+  const row = await checked<any>(db.from("staff").select(STAFF_PROFILE).eq("staff_id", staffId).maybeSingle());
+  if (!row || !isActiveStaff(row) || !["admin", "site_manager", "trainer"].includes(row.role)) {
     fail(401, "Staff account is inactive or no longer exists.");
   }
   return row; // restricted staff are read-only (see handleAction)
+}
+
+const CREDENTIAL_FIELDS = "password_hash,must_change,initial_consumed,credential_version,reset_hash,reset_expires_at,reset_attempts";
+
+async function loadCredentials(db: SupabaseClient, staffId: string): Promise<Credentials | null> {
+  return await checked<Credentials | null>(db.from("staff_credentials").select(CREDENTIAL_FIELDS)
+    .eq("staff_id", staffId).maybeSingle());
+}
+
+async function saveCredentials(db: SupabaseClient, staffId: string, creds: Credentials, passwordChanged = false) {
+  const row: Record<string, unknown> = { staff_id: staffId, ...creds, updated_at: new Date().toISOString() };
+  if (passwordChanged) row.password_changed_at = new Date().toISOString();
+  await checked(db.from("staff_credentials").upsert(row, { onConflict: "staff_id" }));
+}
+
+function actorOf(user: any, systemAdmin: boolean): Actor {
+  return { staff_id: String(user.staff_id), role: String(user.role), site: user.site ?? null, system_admin: systemAdmin };
+}
+
+function randomBytes(length: number): number[] {
+  return [...crypto.getRandomValues(new Uint8Array(length))];
+}
+
+/** Sends mail through Resend when configured. Returns false (and logs nothing sensitive) when it is not. */
+async function sendMail(to: string, subject: string, textBody: string): Promise<boolean> {
+  if (!resendApiKey || !mailFrom) return false;
+  try {
+    const result = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: { "Authorization": `Bearer ${resendApiKey}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ from: mailFrom, to: [to], subject, text: textBody })
+    });
+    if (!result.ok) console.error("app-api mail send failed", result.status);
+    return result.ok;
+  } catch (error) {
+    console.error("app-api mail send failed", error instanceof Error ? error.message : String(error));
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------- session store backed by Supabase
@@ -407,10 +449,12 @@ async function loadState(db: SupabaseClient, claims: Record<string, unknown>) {
     canManageAll
       ? (() => {
         let query = db.from("staff")
-          .select("staff_id,user_number,name,role,department,login_email,active,access_restricted,created_at")
+          .select("staff_id,user_number,name,role,department,site,scope,title,login_mode,login_email,status,active,access_restricted,created_at")
           .order("name");
         if (!isPrimaryAdmin) {
           query = query.in("role", staff.role === "admin" ? ["trainer", "site_manager"] : ["trainer"]);
+          // Site Managers see and manage only their own site (no site assigned = nobody).
+          if (staff.role === "site_manager") query = staff.site ? query.ilike("site", staff.site) : query.eq("staff_id", "");
         }
         return checked<any[]>(query);
       })()
@@ -454,7 +498,9 @@ async function loadState(db: SupabaseClient, claims: Record<string, unknown>) {
       staff_id: staff.staff_id, name: staff.name, role: staff.role,
       user_number: staff.user_number, is_primary_admin: isPrimaryAdmin,
       read_only: Boolean(staff.access_restricted),
-      department: staff.department || "Customer Care"
+      department: staff.department || "Customer Care",
+      site: staff.site || "", title: staff.title || "", scope: staff.scope || "site",
+      must_change_password: claims.scope === "change-password"
     },
     rooms, trainees, recentLogs: logs, staff: staffList, bank
   };
@@ -529,40 +575,146 @@ async function handleTraineeLogin(db: SupabaseClient, body: Record<string, unkno
   return await issueState(db, { type: "trainee", trainee_id: trainee.trainee_id });
 }
 
+const STAFF_LOGIN_ERROR = "Check your email and password and try again.";
+
+async function verifyGoogleIdToken(idToken: string): Promise<string | null> {
+  if (!googleClientId) fail(503, "Google Workspace sign-in is not configured.");
+  if (typeof idToken !== "string" || idToken.length < 20 || idToken.length > 4096) return null;
+  try {
+    const result = await fetch(`https://oauth2.googleapis.com/tokeninfo?id_token=${encodeURIComponent(idToken)}`);
+    if (!result.ok) return null;
+    return workspaceEmailFromTokenInfo(await result.json(), {
+      clientId: googleClientId, hostedDomain: googleHostedDomain, now: Date.now()
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function staffSession(db: SupabaseClient, staff: any, forceChange: boolean, creds: Credentials | null) {
+  const claims: Record<string, unknown> = { type: "staff", staff_id: staff.staff_id, cv: creds?.credential_version ?? 1 };
+  if (forceChange) claims.scope = "change-password";
+  return { session_token: await signSession(claims, forceChange ? FORCED_CHANGE_SESSION_SECONDS : sessionLifetimeSeconds),
+    state: await loadState(db, claims) };
+}
+
 async function handleStaffLogin(db: SupabaseClient, body: Record<string, unknown>, request: Request) {
-  const username = text(body.username || body.staff_code, "Username", 100);
-  const email = emailValue(body.email, "Email");
   const ipBucket = await bucketHash("staff-login-ip", clientAddress(request));
   await limitPeek([{ hash: ipBucket, max: 20 }]);
-  const lookups = [
-    db.from("staff").select("staff_id,name,role,department,login_email,active,access_restricted").eq("staff_code", username).limit(2),
-    db.from("staff").select("staff_id,name,role,department,login_email,active,access_restricted").eq("staff_id", username).limit(2)
-  ];
-  if (/^\d+$/.test(username) && Number.isSafeInteger(Number(username))) {
-    lookups.push(db.from("staff").select("staff_id,name,role,department,login_email,active,access_restricted")
-      .eq("user_number", Number(username)).limit(2));
-  }
-  const matches = (await Promise.all(lookups.map(query => checked<any[]>(query))))
-    .flat()
-    .filter((row, index, rows) => rows.findIndex(item => item.staff_id === row.staff_id) === index);
-  if (matches.length > 1) fail(409, "Username matches more than one staff account. Use the assigned User ID.");
-  const staff = matches[0] || null;
-  if (staff && !staff.active) fail(403, "Staff account is inactive.");
-  if (!staff && adminStaffCode && username === adminStaffCode && !email) {
-    await limitReset(ipBucket);
-    return await issueState(db, {
-      type: "staff", staff_id: "system-admin", role: "admin",
-      name: "System Admin", department: "ALL", system_admin: true
-    });
-  }
-  if (!staff || (staff.login_email
-    ? email !== String(staff.login_email).toLowerCase()
-    : Boolean(email))) {
+  const method = optionalText(body.method, 16) || "password";
+
+  // Bootstrap: the main admin code (secret) signs in without a profile row.
+  if (method === "admin-code") {
+    const code = text(body.username || body.staff_code, "Admin code", 200);
+    if (adminStaffCode && code === adminStaffCode) {
+      await limitReset(ipBucket);
+      return await issueState(db, {
+        type: "staff", staff_id: "system-admin", role: "admin",
+        name: "System Admin", department: "ALL", system_admin: true
+      });
+    }
     await limitFail([ipBucket]);
-    fail(401, "Check your username and email and try again.");
+    fail(401, STAFF_LOGIN_ERROR);
   }
+
+  if (method !== "workspace" && method !== "password") fail(400, "Unknown sign-in method.");
+  let email = "";
+  if (method === "workspace") {
+    email = (await verifyGoogleIdToken(String(body.id_token || ""))) || "";
+  } else {
+    email = normalizeEmail(body.email);
+  }
+  const emailBucket = await bucketHash("staff-login-email", email || "none");
+  if (email) await limitPeek([{ hash: emailBucket, max: 8 }]);
+
+  const staff = email
+    ? await checked<any>(db.from("staff").select(STAFF_PROFILE).eq("login_email", email).maybeSingle())
+    : null;
+  const allowed = staff && isActiveStaff(staff) && loginMethodAllowed(staff.login_mode, method as "workspace" | "password");
+  if (!allowed) {
+    await limitFail(email ? [ipBucket, emailBucket] : [ipBucket]);
+    fail(401, STAFF_LOGIN_ERROR);
+  }
+
+  const creds = await loadCredentials(db, staff.staff_id);
+  if (method === "workspace") {
+    await limitReset(emailBucket);
+    return await staffSession(db, staff, false, creds);
+  }
+
+  const attempt = await passwordLogin(creds, String(body.password ?? ""));
+  if (!attempt.ok) {
+    await limitFail([ipBucket, emailBucket]);
+    if (attempt.reason === "initial-password-used") {
+      fail(401, "This temporary password was already used. Ask an Admin to issue a new one.");
+    }
+    fail(401, STAFF_LOGIN_ERROR);
+  }
+  // Persist the "temporary password consumed" flag before any session exists, so it cannot be replayed.
+  if (attempt.creds !== creds) await saveCredentials(db, staff.staff_id, attempt.creds);
+  await limitReset(emailBucket);
   await limitReset(ipBucket);
-  return await issueState(db, { type: "staff", staff_id: staff.staff_id });
+  return await staffSession(db, staff, attempt.forceChange, attempt.creds);
+}
+
+/** Signed-in password change. First-login sessions (scope change-password) need no current password. */
+async function handleChangePassword(db: SupabaseClient, claims: Record<string, unknown>, user: any, body: Record<string, unknown>) {
+  if (claims.type !== "staff" || claims.system_admin === true) fail(403, "Staff account required.");
+  const creds = (await loadCredentials(db, user.staff_id)) ?? emptyCredentials();
+  const forced = claims.scope === "change-password" && creds.must_change;
+  const result = await changePassword(creds, {
+    email: normalizeEmail(user.login_email), next: String(body.new_password ?? ""),
+    current: typeof body.current_password === "string" ? body.current_password : undefined, forced
+  });
+  if (!result.ok) fail(400, result.reason);
+  await saveCredentials(db, user.staff_id, result.creds, true);
+  return await staffSession(db, user, false, result.creds);
+}
+
+const RESET_OK = { ok: true, message: "If that account can sign in with a password, a reset code has been e-mailed. It expires in 30 minutes." };
+
+async function handleRequestReset(db: SupabaseClient, body: Record<string, unknown>, request: Request) {
+  const email = normalizeEmail(body.email);
+  const ipBucket = await bucketHash("reset-request-ip", clientAddress(request));
+  const emailBucket = await bucketHash("reset-request-email", email || "none");
+  await limitPeek([{ hash: ipBucket, max: 10 }, { hash: emailBucket, max: 3 }]);
+  await limitFail([ipBucket, emailBucket]); // every request counts: this endpoint sends mail
+  if (!email) return RESET_OK;
+  const staff = await checked<any>(db.from("staff").select(STAFF_PROFILE).eq("login_email", email).maybeSingle());
+  if (!staff || !isActiveStaff(staff) || !loginMethodAllowed(staff.login_mode, "password")) return RESET_OK;
+  const issued = await issueResetCode(await loadCredentials(db, staff.staff_id), randomBytes, Date.now(), sessionSecret!);
+  await saveCredentials(db, staff.staff_id, issued.creds);
+  await sendMail(email, "Your talabat typing simulator reset code",
+    `Your one-time reset code is: ${issued.code}\n\nIt expires in 30 minutes and works once. If you did not ask for it, ignore this e-mail.`);
+  return RESET_OK;
+}
+
+async function handleResetPassword(db: SupabaseClient, body: Record<string, unknown>, request: Request) {
+  const email = normalizeEmail(body.email);
+  const ipBucket = await bucketHash("reset-use-ip", clientAddress(request));
+  const emailBucket = await bucketHash("reset-use-email", email || "none");
+  await limitPeek([{ hash: ipBucket, max: 20 }, { hash: emailBucket, max: 8 }]);
+  const generic = () => fail(400, "That reset code is invalid or has expired. Request a new one.");
+  const staff = email
+    ? await checked<any>(db.from("staff").select(STAFF_PROFILE).eq("login_email", email).maybeSingle())
+    : null;
+  if (!staff || !isActiveStaff(staff)) { await limitFail([ipBucket, emailBucket]); generic(); }
+  const creds = await loadCredentials(db, staff.staff_id);
+  if (!creds) { await limitFail([ipBucket, emailBucket]); generic(); }
+  const result = await consumeResetCode(creds!, {
+    code: String(body.code ?? ""), next: String(body.new_password ?? ""), email
+  }, Date.now(), sessionSecret!);
+  if (!result.ok) {
+    if (/^(invalid-code|expired-code|code-locked)$/.test(result.reason)) {
+      await saveCredentials(db, staff.staff_id, afterFailedReset(creds!, result.reason));
+      await limitFail([ipBucket, emailBucket]);
+      generic();
+    }
+    fail(400, result.reason); // password-policy message; the code was NOT consumed
+  }
+  await saveCredentials(db, staff.staff_id, result.creds, true);
+  await limitReset(emailBucket);
+  return { ok: true, message: "Password updated. Sign in with your new password." };
 }
 
 async function authorize(db: SupabaseClient, request: Request) {
@@ -575,7 +727,12 @@ async function authorize(db: SupabaseClient, request: Request) {
       user: { staff_id: "system-admin", name: "System Admin", role: "admin", department: "ALL", active: true, access_restricted: false }
     };
   }
-  return { claims, user: await staffById(db, String(claims.staff_id)) };
+  const user = await staffById(db, String(claims.staff_id));
+  // Re-checked on every request: active status, and the credential version (a password change/reset ends old sessions).
+  if (!sessionStillValid(claims as any, user, await loadCredentials(db, user.staff_id))) {
+    fail(401, "Session expired. Please sign in again.");
+  }
+  return { claims, user };
 }
 
 function validateScenario(body: Record<string, unknown>) {
@@ -617,9 +774,14 @@ async function handleAction(request: Request, body: Record<string, unknown>) {
   }
   if (action === "trainee-login") return await handleTraineeLogin(adminDb, body, request);
   if (action === "staff-login") return await handleStaffLogin(adminDb, body, request);
+  if (action === "request-password-reset") return await handleRequestReset(adminDb, body, request);
+  if (action === "reset-password") return await handleResetPassword(adminDb, body, request);
 
   const { claims, user } = await authorize(adminDb, request);
   const isSystemAdmin = claims.system_admin === true;
+  // A first-login session may only set a new password.
+  if (!actionAllowedForSession(claims, action)) fail(403, "Set a new password before continuing.");
+  if (action === "change-password") return await handleChangePassword(adminDb, claims, user, body);
   if (claims.type === "staff" && user.access_restricted && action !== "bootstrap") {
     fail(403, "Your staff account is restricted to read-only access. Contact the main admin.");
   }
@@ -759,28 +921,33 @@ async function handleAction(request: Request, body: Record<string, unknown>) {
 
   if (action === "save-staff") {
     if (claims.type !== "staff" || !isPrivilegedRole(user.role)) fail(403, "Admin or Site Manager permission required.");
-    const actor = { system_admin: isSystemAdmin, role: String(user.role) };
+    const actor = actorOf(user, isSystemAdmin);
     const staffId = optionalText(body.staff_id, 64);
     const name = text(body.name, "Name", 160);
     const code = optionalText(body.staff_code || body.username, 100);
     const email = emailValue(body.email, "Email");
     const role = text(body.role, "Role", 16).toLowerCase();
     const department = text(body.department, "Department", 32);
+    const site = siteValue(body.site);
+    const title = optionalText(body.title, 120);
+    const loginMode = normalizeLoginMode(body.login_mode);
+    const scope = role === "admin" || body.scope === "all" ? "all" : "site";
     if (!["admin", "site_manager", "trainer"].includes(role) ||
         ![...DEPARTMENTS, "ALL"].includes(department) ||
         (role === "trainer" && department === "ALL")) {
       fail(400, "Invalid staff role or department.");
     }
-    if (!canManageStaffRole(actor, role)) {
-      fail(403, "You cannot create or edit accounts with that role. Admins manage Site Managers and Trainers; only the main admin manages Admins.");
-    }
-    if (!staffId && !email) fail(400, "Email is required for a new staff account.");
+    if ((role === "site_manager" || role === "trainer") && !site) fail(400, "Site is required for Site Managers and Trainers.");
+    let existing: any = null;
     if (staffId) {
-      const existing = await checked<any>(adminDb.from("staff")
-        .select("staff_id,role").eq("staff_id", staffId).maybeSingle());
+      existing = await checked<any>(adminDb.from("staff").select("staff_id,role,site").eq("staff_id", staffId).maybeSingle());
       if (!existing) fail(404, "Staff account not found.");
-      if (!canManageStaffRole(actor, existing.role)) fail(403, "You cannot manage that account.");
+      const current = canManageUser(actor, existing);
+      if (!current.ok) fail(403, current.reason);
     }
+    const decision = canManageUser(actor, existing, { role, site, scope });
+    if (!decision.ok) fail(403, decision.reason);
+    if (!staffId && !email) fail(400, "Email is required for a new staff account.");
     if (code) {
       let duplicateQuery = adminDb.from("staff").select("staff_id").eq("staff_code", code);
       if (staffId) duplicateQuery = duplicateQuery.neq("staff_id", staffId);
@@ -792,17 +959,47 @@ async function handleAction(request: Request, body: Record<string, unknown>) {
       if ((await checked<any[]>(duplicateQuery.limit(1))).length) fail(409, "Email is already assigned to a staff account.");
     }
     if (staffId) {
-      const updates: Record<string, string> = { name, role, department };
-      if (code) updates.staff_code = code;
-      if (email) updates.login_email = email;
+      // Profile fields only (whitelisted). staff_credentials is a separate table, so editing a profile or changing the
+      // e-mail never touches the password hash, reset code or forced-change flags.
+      const updates = sanitizeProfileUpdate({ name, role, department, site, scope, title, login_mode: loginMode,
+        login_email: email || undefined });
+      if (code) (updates as Record<string, unknown>).staff_code = code;
       await checked(adminDb.from("staff").update(updates).eq("staff_id", staffId));
-    } else {
-      await checked(adminDb.from("staff").insert({
-        staff_id: `STF_${crypto.randomUUID().slice(0, 8)}`, name, role, department,
-        staff_code: code || null, login_email: email, active: true, access_restricted: false
-      }));
+      return await loadState(adminDb, claims);
     }
-    return await loadState(adminDb, claims);
+    const newId = `STF_${crypto.randomUUID().slice(0, 8)}`;
+    await checked(adminDb.from("staff").insert({
+      staff_id: newId, name, role, department, site, scope, title, login_mode: loginMode,
+      staff_code: code || null, login_email: email, active: true, access_restricted: false
+    }));
+    // The temporary password is shown once to the creating admin (and e-mailed when mail is configured). Never on the login page.
+    let initialPassword = "";
+    if (loginMode !== "workspace") {
+      const issued = await issueInitialPassword(null, randomBytes);
+      await saveCredentials(adminDb, newId, issued.creds, true);
+      initialPassword = issued.plain;
+      await sendMail(email, "Your talabat typing simulator account",
+        `An account was created for you.\n\nSign in with this e-mail and the temporary password: ${issued.plain}\n` +
+        `It works once, and you will be asked to choose a new password immediately.`);
+    }
+    return { ...(await loadState(adminDb, claims)), initial_password: initialPassword, initial_password_for: email };
+  }
+
+  if (action === "issue-initial-password") {
+    if (claims.type !== "staff" || !isPrivilegedRole(user.role)) fail(403, "Admin or Site Manager permission required.");
+    const targetId = text(body.target_id, "User", 64);
+    const target = await checked<any>(adminDb.from("staff").select("staff_id,role,site,login_email,login_mode,status,active")
+      .eq("staff_id", targetId).maybeSingle());
+    if (!target) fail(404, "Staff account not found.");
+    const decision = canManageUser(actorOf(user, isSystemAdmin), target);
+    if (!decision.ok) fail(403, decision.reason);
+    if (!target.login_email) fail(400, "Add an e-mail address first.");
+    if (!loginMethodAllowed(target.login_mode, "password")) fail(400, "This account signs in with Google Workspace only.");
+    const issued = await issueInitialPassword(await loadCredentials(adminDb, targetId), randomBytes);
+    await saveCredentials(adminDb, targetId, issued.creds, true);
+    await sendMail(target.login_email, "Your talabat typing simulator temporary password",
+      `Temporary password: ${issued.plain}\nIt works once, and you will choose a new password at sign-in.`);
+    return { ok: true, initial_password: issued.plain, initial_password_for: target.login_email };
   }
 
   if (action === "save-staff-bulk") {
@@ -810,7 +1007,7 @@ async function handleAction(request: Request, body: Record<string, unknown>) {
     if (!Array.isArray(body.users) || body.users.length < 1 || body.users.length > 300) {
       fail(400, "Upload between 1 and 300 users at a time.");
     }
-    const actor = { system_admin: isSystemAdmin, role: String(user.role) };
+    const actor = actorOf(user, isSystemAdmin);
     const seenEmails = new Set<string>();
     const seenCodes = new Set<string>();
     const rows = body.users.map((raw: any, index: number) => {
@@ -820,12 +1017,15 @@ async function handleAction(request: Request, body: Record<string, unknown>) {
       const department = text(row.department || user.department, `Row ${index + 1} department`, 32);
       const email = emailValue(row.email, `Row ${index + 1} email`, true);
       const code = optionalText(row.username || row.staff_code, 100);
+      const site = siteValue(row.site || user.site);
       if (!["admin", "site_manager", "trainer"].includes(role) ||
           ![...DEPARTMENTS, "ALL"].includes(department) ||
           (role === "trainer" && department === "ALL")) {
         fail(400, `Row ${index + 1} has an invalid role or department.`);
       }
-      if (!canManageStaffRole(actor, role)) fail(403, `You cannot import the role in row ${index + 1}.`);
+      if (role !== "admin" && !site) fail(400, `Row ${index + 1} needs a site.`);
+      const decision = canManageUser(actor, null, { role, site, scope: role === "admin" ? "all" : "site" });
+      if (!decision.ok) fail(403, `Row ${index + 1}: ${decision.reason}`);
       if (seenEmails.has(email)) fail(400, `Email is repeated in row ${index + 1}.`);
       seenEmails.add(email);
       if (code) {
@@ -834,12 +1034,13 @@ async function handleAction(request: Request, body: Record<string, unknown>) {
       }
       return {
         staff_id: `STF_${crypto.randomUUID().slice(0, 8)}`,
-        name, role, department, login_email: email, staff_code: code || null,
+        name, role, department, site, scope: role === "admin" ? "all" : "site", title: optionalText(row.title, 120),
+        login_mode: normalizeLoginMode(row.login_mode), login_email: email, staff_code: code || null,
         active: true, access_restricted: false
       };
     });
     await checked(adminDb.from("staff").insert(rows));
-    return await loadState(adminDb, claims);
+    return await loadState(adminDb, claims); // imported accounts get a temporary password via "Issue temporary password"
   }
 
   if (action === "delete-user") {
@@ -849,12 +1050,11 @@ async function handleAction(request: Request, body: Record<string, unknown>) {
     if (userType === "staff") {
       if (!isPrivilegedRole(user.role)) fail(403, "Admin or Site Manager permission required.");
       const target = await checked<any>(adminDb.from("staff")
-        .select("staff_id,role").eq("staff_id", targetId).maybeSingle());
+        .select("staff_id,role,site").eq("staff_id", targetId).maybeSingle());
       if (!target) fail(404, "Staff account not found.");
       if (target.staff_id === user.staff_id) fail(403, "You cannot delete your own account.");
-      if (!canManageStaffRole({ system_admin: isSystemAdmin, role: String(user.role) }, target.role)) {
-        fail(403, "You cannot manage that account.");
-      }
+      const decision = canManageUser(actorOf(user, isSystemAdmin), target);
+      if (!decision.ok) fail(403, decision.reason);
     } else if (userType === "trainee") {
       if (!UUID.test(targetId)) fail(400, "Trainee is invalid.");
       if (!isPrivilegedRole(user.role)) {
@@ -891,11 +1091,12 @@ async function handleAction(request: Request, body: Record<string, unknown>) {
     if (userType === "staff") {
       if (!privileged) fail(403, "Admin or Site Manager permission required.");
       const target = await checked<any>(adminDb.from("staff")
-        .select("staff_id,role").eq("staff_id", targetId).maybeSingle());
+        .select("staff_id,role,site").eq("staff_id", targetId).maybeSingle());
       if (!target) fail(404, "Staff account not found.");
-      if (!canManageStaffRole({ system_admin: isSystemAdmin, role: String(user.role) }, target.role)) {
-        fail(403, "You cannot manage that account.");
-      }
+      const decision = canManageUser(actorOf(user, isSystemAdmin), target, {
+        active: updates.active as boolean | undefined, access_restricted: updates.access_restricted as boolean | undefined
+      });
+      if (!decision.ok) fail(403, decision.reason);
       if (target.staff_id === user.staff_id && !isSystemAdmin) {
         fail(403, "You cannot restrict or deactivate your own account.");
       }

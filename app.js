@@ -44,7 +44,9 @@ window.addEventListener("DOMContentLoaded", async () => {
   wireEvents();
   if (SESSION_TOKEN) {
     try {
-      launchApp(await apiRequest("bootstrap", {}, SESSION_TOKEN));
+      const restored = await apiRequest("bootstrap", {}, SESSION_TOKEN);
+      if (restored?.user?.must_change_password) showChangePassword(true);
+      else launchApp(restored);
     } catch (error) {
       clearSession();
       showGateError(error);
@@ -54,12 +56,23 @@ window.addEventListener("DOMContentLoaded", async () => {
 
 function wireEvents() {
   $("traineeBtn").addEventListener("click", enterAsTrainee);
-  $("staffBtn").addEventListener("click", enterAsStaff);
+  $("staffForm").addEventListener("submit", event => { event.preventDefault(); enterAsStaff(); });
+  $("adminCodeBtn").addEventListener("click", enterWithAdminCode);
+  $("forgotBtn").addEventListener("click", () => {
+    const form = $("resetForm");
+    form.classList.toggle("hidden");
+    $("forgotBtn").setAttribute("aria-expanded", String(!form.classList.contains("hidden")));
+  });
+  $("sendResetBtn").addEventListener("click", requestPasswordReset);
+  $("resetForm").addEventListener("submit", event => { event.preventDefault(); submitPasswordReset(); });
+  $("changePwForm").addEventListener("submit", event => { event.preventDefault(); submitPasswordChange(); });
+  $("changePwBtn").addEventListener("click", () => showChangePassword(false));
+  $("cpCancel").addEventListener("click", hideChangePassword);
+  $("initialPwDismiss").addEventListener("click", hideInitialPassword);
   $("signOutBtn").addEventListener("click", signOut);
   $("tNationalId").addEventListener("keydown", event => { if (event.key === "Enter") enterAsTrainee(); });
-  for (const id of ["sUsername", "sEmail"]) {
-    $(id).addEventListener("keydown", event => { if (event.key === "Enter") enterAsStaff(); });
-  }
+  applyResetLink();
+  setupGoogleSignIn();
 
   $("startTestBtn").addEventListener("click", startTypingTest);
   $("nextChatBtn").addEventListener("click", pickRandomScenario);
@@ -221,23 +234,178 @@ async function enterAsTrainee() {
   }
 }
 
+/** Shared by every staff sign-in method. A first-login session may only set a new password. */
+function completeStaffSignIn(result) {
+  saveSession(result.session_token);
+  if (result.state?.user?.must_change_password) {
+    showChangePassword(true);
+    return;
+  }
+  launchApp(result.state);
+}
+
 async function enterAsStaff() {
   const button = $("staffBtn");
-  const username = $("sUsername").value.trim();
   const email = $("sEmail").value.trim();
+  const password = $("sPassword").value;
   setBusy(button, true, "Signing in…");
   try {
-    if (!username) throw new Error("Enter your username or assigned User ID.");
-    const result = await apiRequest("staff-login", { username, email }, "");
-    saveSession(result.session_token);
-    launchApp(result.state);
+    if (!email || !password) throw new Error("Enter your email and password.");
+    completeStaffSignIn(await apiRequest("staff-login", { method: "password", email, password }, ""));
   } catch (error) {
     showGateError(error);
   } finally {
-    $("sUsername").value = "";
-    $("sEmail").value = "";
-    setBusy(button, false, "Sign In");
+    $("sPassword").value = "";
+    setBusy(button, false, "Sign in");
   }
+}
+
+async function enterWithAdminCode() {
+  const button = $("adminCodeBtn");
+  setBusy(button, true, "Signing in…");
+  try {
+    const code = $("sAdminCode").value;
+    if (!code) throw new Error("Enter the admin code.");
+    completeStaffSignIn(await apiRequest("staff-login", { method: "admin-code", username: code }, ""));
+  } catch (error) {
+    showGateError(error);
+  } finally {
+    $("sAdminCode").value = "";
+    setBusy(button, false, "Sign in as main admin");
+  }
+}
+
+/** Google Workspace: the browser only forwards Google's signed ID token; the server verifies it. */
+function setupGoogleSignIn() {
+  const clientId = window.GOOGLE_CLIENT_ID;
+  if (!clientId) return;
+  const script = document.createElement("script");
+  script.src = "https://accounts.google.com/gsi/client";
+  script.async = true;
+  script.onload = () => {
+    window.google?.accounts?.id?.initialize({
+      client_id: clientId,
+      callback: async response => {
+        try {
+          completeStaffSignIn(await apiRequest("staff-login", { method: "workspace", id_token: response.credential }, ""));
+        } catch (error) {
+          showGateError(error);
+        }
+      }
+    });
+    window.google?.accounts?.id?.renderButton($("googleBtn"), { theme: "outline", size: "large", text: "signin_with" });
+    $("googleSignInWrap").classList.remove("hidden");
+  };
+  document.head.append(script);
+}
+
+/** A reset code in the URL (?reset=CODE) is validated, copied into the input with .value (never innerHTML or inline
+    script) and removed from the address bar so it is not kept in history or sent in a Referer header. */
+function applyResetLink() {
+  const params = new URLSearchParams(window.location.search);
+  if (!params.has("reset")) return;
+  const code = TextUtil.safeResetCode(window.location.search); // "" for anything that is not a plain code
+  if (code) {
+    $("rCode").value = code;
+    $("gateStaff").open = true;
+    $("resetForm").classList.remove("hidden");
+    $("forgotBtn").setAttribute("aria-expanded", "true");
+  }
+  params.delete("reset");
+  const query = params.toString();
+  window.history.replaceState(null, "", window.location.pathname + (query ? `?${query}` : "") + window.location.hash);
+}
+
+async function requestPasswordReset() {
+  const button = $("sendResetBtn");
+  setBusy(button, true, "Sending…");
+  try {
+    const email = $("sEmail").value.trim();
+    if (!email) throw new Error("Enter your email first.");
+    const result = await apiRequest("request-password-reset", { email }, "");
+    showToast(result.message);
+  } catch (error) {
+    showGateError(error);
+  } finally {
+    setBusy(button, false, "E-mail me a reset code");
+  }
+}
+
+async function submitPasswordReset() {
+  const button = $("resetBtn");
+  setBusy(button, true, "Saving…");
+  try {
+    const result = await apiRequest("reset-password", {
+      email: $("sEmail").value.trim(), code: $("rCode").value.trim(), new_password: $("rNewPassword").value
+    }, "");
+    $("rCode").value = "";
+    $("resetForm").classList.add("hidden");
+    $("gateErr").textContent = "";
+    showToast(result.message);
+  } catch (error) {
+    showGateError(error);
+  } finally {
+    $("rNewPassword").value = "";
+    setBusy(button, false, "Set new password");
+  }
+}
+
+function showChangePassword(forced) {
+  $("gateCard").classList.add("hidden");
+  $("appArea").classList.add("hidden");
+  $("changePwCard").classList.remove("hidden");
+  $("currentPwWrap").classList.toggle("hidden", forced);
+  $("cpCancel").classList.toggle("hidden", forced);
+  $("changePwCard").dataset.forced = forced ? "1" : "";
+  $("changePwHint").textContent = forced
+    ? "Your temporary password has been used. Set a new password to continue."
+    : "Enter your current password, then choose a new one.";
+  $("cpErr").textContent = "";
+  $("whoAmI").classList.add("hidden");
+  $("signOutBtn").classList.remove("hidden");
+  (forced ? $("cpNew") : $("cpCurrent")).focus();
+}
+
+function hideChangePassword() {
+  $("changePwCard").classList.add("hidden");
+  $("appArea").classList.remove("hidden");
+  $("whoAmI").classList.remove("hidden");
+}
+
+async function submitPasswordChange() {
+  const forced = $("changePwCard").dataset.forced === "1";
+  const button = $("cpSubmit");
+  setBusy(button, true, "Saving…");
+  try {
+    if ($("cpNew").value !== $("cpConfirm").value) throw new Error("The two passwords do not match.");
+    const result = await apiRequest("change-password", {
+      new_password: $("cpNew").value, current_password: forced ? undefined : $("cpCurrent").value
+    });
+    for (const id of ["cpCurrent", "cpNew", "cpConfirm"]) $(id).value = "";
+    saveSession(result.session_token);
+    if (forced) {
+      $("changePwCard").classList.add("hidden");
+      launchApp(result.state);
+    } else {
+      hideChangePassword();
+    }
+    showToast("Password updated.");
+  } catch (error) {
+    $("cpErr").textContent = error.message;
+  } finally {
+    setBusy(button, false, "Save password");
+  }
+}
+
+function showInitialPassword(email, password) {
+  $("initialPwFor").textContent = email;      // textContent: never parsed as HTML
+  $("initialPwValue").textContent = password;
+  $("initialPwBox").classList.remove("hidden");
+}
+
+function hideInitialPassword() {
+  $("initialPwValue").textContent = "";
+  $("initialPwBox").classList.add("hidden");
 }
 
 function signOut() {
@@ -270,6 +438,7 @@ function applyPayload(payload) {
   $("whoAmI").classList.remove("hidden");
   $("signOutBtn").classList.remove("hidden");
   renderIdentity();
+  $("changePwBtn").classList.toggle("hidden", payload.mode !== "staff" || payload.user.staff_id === "system-admin");
   if (payload.mode === "trainee") {
     $("myDailyScore").textContent = payload.myToday?.daily_score ?? "-";
     $("dailyScoreKpi").classList.remove("hidden");
@@ -950,7 +1119,8 @@ function renderStaffTable() {
     if (canManageRoleFrontend(member.role)) {
       actions.append(
         makeActionButton("Edit", "btn btn-outline btn-sm", () => editStaff(member.staff_id)),
-        makeActionButton("User #", "btn btn-outline btn-sm", () => assignUserNumber("staff", member.staff_id, member.user_number)));
+        makeActionButton("User #", "btn btn-outline btn-sm", () => assignUserNumber("staff", member.staff_id, member.user_number)),
+        makeActionButton("Temporary password", "btn btn-outline btn-sm", () => issueTemporaryPassword(member)));
       if (member.staff_id !== STATE.user.staff_id) {
         actions.append(
           makeActionButton(member.active ? "Deactivate" : "Activate", "btn btn-outline btn-sm",
@@ -962,6 +1132,17 @@ function renderStaffTable() {
       }
     }
     body.append(row);
+  }
+}
+
+async function issueTemporaryPassword(member) {
+  if (!confirm(`Issue a new temporary password for "${member.name}"? Their current password stops working.`)) return;
+  try {
+    const result = await apiRequest("issue-initial-password", { target_id: member.staff_id });
+    showInitialPassword(result.initial_password_for, result.initial_password);
+    $("initialPwBox").scrollIntoView({ behavior: "smooth", block: "center" });
+  } catch (error) {
+    showError(error);
   }
 }
 
@@ -992,6 +1173,9 @@ function editStaff(staffId) {
   $("stDept").value = member.department;
   $("stCode").value = "";
   $("stEmail").value = member.login_email || "";
+  $("stSite").value = member.site || "";
+  $("stTitle").value = member.title || "";
+  $("stLoginMode").value = member.login_mode || "both";
   $("stUserNumber").value = member.user_number || "";
   $("stNumberWrap").classList.remove("hidden");
   $("stName").scrollIntoView({ behavior: "smooth", block: "center" });
@@ -1004,6 +1188,9 @@ function clearStaffForm() {
   $("stDept").value = "Customer Care";
   $("stCode").value = "";
   $("stEmail").value = "";
+  $("stSite").value = STATE?.user?.role === "site_manager" ? (STATE.user.site || "") : "";
+  $("stTitle").value = "";
+  $("stLoginMode").value = "both";
   $("stUserNumber").value = "";
   $("stNumberWrap").classList.add("hidden");
 }
@@ -1024,12 +1211,16 @@ async function saveStaff() {
       role: $("stRole").value,
       department: $("stDept").value,
       staff_code: $("stCode").value.trim() || undefined,
-      email: $("stEmail").value.trim()
+      email: $("stEmail").value.trim(),
+      site: $("stSite").value.trim(),
+      title: $("stTitle").value.trim(),
+      login_mode: $("stLoginMode").value
     };
     if (!payload.name || (!staffId && !payload.email)) {
       throw new Error("Name and Login Email are required for new users.");
     }
-    await apiRequest("save-staff", { staff_id: staffId || undefined, ...payload });
+    const saved = await apiRequest("save-staff", { staff_id: staffId || undefined, ...payload });
+    if (saved.initial_password) showInitialPassword(saved.initial_password_for, saved.initial_password);
     const assignedNumber = $("stUserNumber").value.trim();
     if (staffId && assignedNumber && Number(assignedNumber) !== Number(current?.user_number)) {
       await apiRequest("update-user-status", { user_type: "staff", target_id: staffId, user_number: Number(assignedNumber) });
