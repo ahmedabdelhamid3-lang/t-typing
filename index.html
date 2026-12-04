@@ -53,7 +53,7 @@
 
     <details id="gateStaff" class="registration-details staff-login-details">
       <summary>Staff sign in</summary>
-      <h3 class="tight">Trainer &amp; Admin Sign In</h3>
+      <h3 class="tight">Staff Sign In</h3>
       <div id="googleSignInWrap" class="hidden">
         <div id="googleBtn"></div>
         <p class="hint">Or sign in with your email and password.</p>
@@ -277,6 +277,30 @@
       </div>
     </div>
 
+    <!-- HR: interview room creation only; interviewee records and progress stay outside this app. -->
+    <div id="viewHrRooms" class="view-sec hidden">
+      <div class="card">
+        <h3 class="tight">Create an interview room</h3>
+        <p class="hint">Create a room reference for interview coordination. Use a non-identifying reference; interviewee accounts and progress are handled outside this app.</p>
+        <div class="form-grid">
+          <div>
+            <label for="hrRoomName">Interview reference *</label>
+            <input type="text" id="hrRoomName" maxlength="120" placeholder="e.g. Interview round 3">
+          </div>
+          <div>
+            <label for="hrRoomCode">Custom room code (optional)</label>
+            <input type="text" id="hrRoomCode" maxlength="15" placeholder="Auto-generated">
+          </div>
+        </div>
+        <button class="btn" type="button" id="createHrRoomBtn">Create interview room</button>
+      </div>
+      <div id="hrRoomResult" class="invite-banner hidden" role="status" aria-live="polite">
+        <strong>Interview room created</strong>
+        <p>Room code: <code id="hrRoomCodeValue" class="code-pill"></code></p>
+        <p>This code is a coordination reference, not an app sign-in link.</p>
+      </div>
+    </div>
+
     <!-- TAB: DAILY SCORES & FEED -->
     <div id="viewScores" class="view-sec hidden">
       <div class="kpis">
@@ -372,7 +396,7 @@
             </div>
           </div>
           <div><label for="stEmail">Login Email *</label><input type="email" id="stEmail" autocomplete="off" placeholder="name@example.com"></div>
-          <div><label for="stSite">Site *</label><input type="text" id="stSite" autocomplete="off" placeholder="e.g. Cairo"></div>
+          <div><label for="stSite">Site (required for Trainers and Site Managers)</label><input type="text" id="stSite" autocomplete="off" placeholder="e.g. Cairo"></div>
           <div><label for="stTitle">Title</label><input type="text" id="stTitle" autocomplete="off" placeholder="e.g. Senior Trainer"></div>
           <div>
             <label for="stLoginMode">Sign-in methods</label>
@@ -397,13 +421,13 @@
           <span class="staff-import-mark" aria-hidden="true">+</span>
         </summary>
         <div class="staff-import-body">
-          <p class="hint">Supported columns: name, email, role, department, username (optional). Review and validate the preview before importing.</p>
+          <p class="hint">Supported columns: name, email, role, department, site, username (optional). Trainers and Site Managers need a site. Review the preview before importing.</p>
           <label for="staffImportFile">Excel or CSV file</label>
           <input type="file" id="staffImportFile" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
           <div id="staffImportMessage" class="hint" role="status"></div>
           <div id="staffImportPreview" class="table-wrap hidden">
             <table>
-              <thead><tr><th>Row</th><th>Name</th><th>Email</th><th>Role</th><th>Department</th><th>Username</th><th>Validation</th></tr></thead>
+              <thead><tr><th>Row</th><th>Name</th><th>Email</th><th>Role</th><th>Department</th><th>Site</th><th>Username</th><th>Validation</th></tr></thead>
               <tbody id="staffImportBody"></tbody>
             </table>
           </div>

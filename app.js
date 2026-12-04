@@ -89,6 +89,7 @@ function wireEvents() {
   wireTypingGuards();
 
   $("createRoomBtn").addEventListener("click", createRoom);
+  $("createHrRoomBtn").addEventListener("click", createHrInterviewRoom);
   $("trRoomFilter").addEventListener("change", renderTraineesTable);
   $("scRoomFilter").addEventListener("change", renderScoresTables);
   $("scDeptFilter").addEventListener("change", renderScoresTables);
@@ -423,6 +424,10 @@ function signOut() {
 
 /* ------------------------------------------------------------------ state */
 function prepareBank(payload) {
+  if (payload.mode === "staff" && payload.user.role === "hr") {
+    payload.bank = [];
+    return;
+  }
   const builtIns = payload.mode === "trainee"
     ? BUILTIN_SCENARIOS.filter(item => item.dept === payload.user.department)
     : BUILTIN_SCENARIOS;
@@ -435,7 +440,7 @@ function launchApp(payload) {
   $("gateCard").classList.add("hidden");
   $("appArea").classList.remove("hidden");
   setupTabs();
-  pickRandomScenario(true);
+  if (payload.user.role !== "hr") pickRandomScenario(true);
 }
 
 /** Refreshes data without touching the current tab, scenario or test in progress. */
@@ -464,7 +469,7 @@ function applyPayload(payload) {
     $("talabatReminder").classList.add("hidden");
     $("restrictedNote").classList.add("hidden");
     $("simDeptFilter").disabled = false;
-    refreshStaffViews();
+    if (payload.user.role !== "hr") refreshStaffViews();
   }
 }
 
@@ -481,26 +486,30 @@ function renderIdentity() {
     $("myContactSummary").textContent =
       `${user.work_email || t("profile.noEmail")} · ${user.phone_number || t("profile.noPhone")} · ${t("profile.talabat")}: ${user.talabat_email || t("profile.notCreated")}`;
   } else {
-    $("whoAmI").textContent = `${user.name} (${roleLabel(user.role)} | ${user.department})${user.read_only ? " — read-only" : ""}`;
+    const role = user.is_primary_admin ? "Admin" : roleLabel(user.role);
+    $("whoAmI").textContent = `${user.name} (${role} | ${user.department})${user.read_only ? " — read-only" : ""}`;
   }
 }
 
 function isPrivilegedRoleFrontend(role) {
-  return role === "admin" || role === "site_manager";
+  return role === "admin" || role === "co_admin" || role === "site_manager";
 }
 
 function canManageRoleFrontend(targetRole) {
   const user = STATE.user;
   if (user.is_primary_admin) return true;
-  if (user.role === "admin") return targetRole === "trainer" || targetRole === "site_manager";
+  if (user.role === "admin" || user.role === "co_admin") {
+    return !["admin", "co_admin"].includes(targetRole);
+  }
   if (user.role === "site_manager") return targetRole === "trainer";
   return false;
 }
 
 function roleLabel(role) {
   if (role === "site_manager") return "Site Manager (Super)";
-  if (role === "admin") return "Admin";
+  if (role === "admin" || role === "co_admin") return "Co-admin";
   if (role === "trainer") return "Trainer";
+  if (role === "hr") return "HR";
   return String(role || "").toUpperCase();
 }
 
@@ -510,16 +519,29 @@ function setupTabs() {
   const tabs = [];
   const privileged = STATE.mode === "staff" && isPrivilegedRoleFrontend(STATE.user.role);
   if (STATE.mode === "staff") {
-    tabs.push(["viewRooms", "Batch Rooms & Invite Links"]);
-    tabs.push(["viewScores", "Daily Scores & Feed"]);
-    if (privileged) {
-      tabs.push(["viewStaff", "Staff Management"]);
-      $("rmTrainerWrap").classList.remove("hidden");
+    if (STATE.user.role === "hr") {
+      tabs.push(["viewHrRooms", "Interview Rooms"]);
+      $("modelKeyBox").classList.add("hidden");
+      $("migrateCard").classList.add("hidden");
+      $("createHrRoomBtn").disabled = Boolean(STATE.user.read_only);
+    } else {
+      tabs.push(["viewRooms", "Batch Rooms & Invite Links"]);
+      tabs.push(["viewScores", "Daily Scores & Feed"]);
+      if (privileged) {
+        tabs.push(["viewStaff", "Staff Management"]);
+        $("rmTrainerWrap").classList.remove("hidden");
+      } else {
+        $("rmTrainerWrap").classList.add("hidden");
+      }
+      if (privileged) {
+        tabs.push(["viewGen", "Chat Generator & Bank"]);
+        tabs.push(["viewSim", "Test View (QA)"]);
+        $("modelKeyBox").classList.remove("hidden");
+      } else {
+        $("modelKeyBox").classList.add("hidden");
+      }
+      $("migrateCard").classList.toggle("hidden", !STATE.user.is_primary_admin);
     }
-    tabs.push(["viewGen", "Chat Generator & Bank"]);
-    if (privileged) tabs.push(["viewSim", "Test View (QA)"]); // trainers and trainees never get this tab
-    $("modelKeyBox").classList.remove("hidden");
-    $("migrateCard").classList.toggle("hidden", !STATE.user.is_primary_admin);
   } else {
     tabs.push(["viewSim", t("sim.tab"), "sim.tab"]);
   }
@@ -1022,8 +1044,10 @@ function refreshStaffViews() {
       .map(item => `<option value="${escapeHtml(item.staff_id)}">${escapeHtml(item.name)} (${escapeHtml(item.department)})</option>`).join("");
     if (keep.trainer) $("rmTrainer").value = keep.trainer;
     const options = [["trainer", "Trainer"]];
-    if (STATE.user.is_primary_admin || STATE.user.role === "admin") options.push(["site_manager", "Site Manager (Super)"]);
-    if (STATE.user.is_primary_admin) options.push(["admin", "Co-Admin"]);
+    if (STATE.user.is_primary_admin || STATE.user.role === "admin" || STATE.user.role === "co_admin") {
+      options.push(["site_manager", "Site Manager (Super)"], ["hr", "HR"]);
+    }
+    if (STATE.user.is_primary_admin) options.push(["co_admin", "Co-admin"]);
     const currentRole = $("stRole").value;
     $("stRole").innerHTML = options.map(([value, label]) => `<option value="${value}">${label}</option>`).join("");
     if (options.some(([value]) => value === currentRole)) $("stRole").value = currentRole;
@@ -1067,6 +1091,7 @@ function renderTraineesTable() {
   const body = $("tblTrainees");
   body.replaceChildren();
   const privileged = isPrivilegedRoleFrontend(STATE.user.role);
+  const canDelete = STATE.user.is_primary_admin || !["admin", "co_admin"].includes(STATE.user.role);
   for (const trainee of trainees) {
     const row = document.createElement("tr");
     row.innerHTML = `<td><span class="code-pill">#${escapeHtml(trainee.user_number)}</span></td>
@@ -1088,8 +1113,11 @@ function renderTraineesTable() {
       makeActionButton(trainee.active ? "Deactivate" : "Activate", "btn btn-outline btn-sm",
         () => updateManagedUser("trainee", trainee.trainee_id, { active: !trainee.active })),
       makeActionButton(trainee.access_restricted ? "Restore access" : "Restrict", "btn btn-outline btn-sm",
-        () => updateManagedUser("trainee", trainee.trainee_id, { access_restricted: !trainee.access_restricted })),
-      makeActionButton("Delete", "btn btn-outline btn-sm", () => deleteManagedUser("trainee", trainee.trainee_id, trainee.full_name)));
+        () => updateManagedUser("trainee", trainee.trainee_id, { access_restricted: !trainee.access_restricted })));
+    if (canDelete) {
+      controls.append(makeActionButton("Delete", "btn btn-outline btn-sm",
+        () => deleteManagedUser("trainee", trainee.trainee_id, trainee.full_name)));
+    }
     body.append(row);
   }
   if (!trainees.length) body.innerHTML = '<tr><td colspan="10">No trainees have joined these rooms yet.</td></tr>';
@@ -1155,9 +1183,11 @@ function renderStaffTable() {
           makeActionButton(member.active ? "Deactivate" : "Activate", "btn btn-outline btn-sm",
             () => updateManagedUser("staff", member.staff_id, { active: !member.active })),
           makeActionButton(member.access_restricted ? "Restore access" : "Restrict (read-only)", "btn btn-outline btn-sm",
-            () => updateManagedUser("staff", member.staff_id, { access_restricted: !member.access_restricted })),
-          makeActionButton("Delete", "btn btn-outline btn-sm",
+            () => updateManagedUser("staff", member.staff_id, { access_restricted: !member.access_restricted })));
+        if (STATE.user.is_primary_admin || !["admin", "co_admin"].includes(STATE.user.role)) {
+          actions.append(makeActionButton("Delete", "btn btn-outline btn-sm",
             () => deleteManagedUser("staff", member.staff_id, member.name)));
+        }
       }
     }
     body.append(row);
@@ -1195,10 +1225,11 @@ function editStaff(staffId) {
   if (!member) return;
   $("stId").value = member.staff_id;
   $("stName").value = member.name;
-  if (![...$("stRole").options].some(option => option.value === member.role)) {
-    $("stRole").append(new Option(roleLabel(member.role), member.role));
+  const role = member.role === "admin" ? "co_admin" : member.role;
+  if (![...$("stRole").options].some(option => option.value === role)) {
+    $("stRole").append(new Option(roleLabel(role), role));
   }
-  $("stRole").value = member.role;
+  $("stRole").value = role;
   $("stDept").value = member.department;
   $("stCode").value = "";
   $("stEmail").value = member.login_email || "";
@@ -1264,7 +1295,7 @@ function generateStaffCode() {
 }
 
 async function saveStaff() {
-  if (!isPrivilegedRoleFrontend(STATE.user.role)) return showError("Only admins and site managers can manage staff.");
+  if (!isPrivilegedRoleFrontend(STATE.user.role)) return showError("Your role cannot manage staff.");
   try {
     const staffId = $("stId").value;
     const isUpdate = Boolean(staffId);
@@ -1319,10 +1350,11 @@ async function previewStaffImport() {
       email: col("email", "loginemail"),
       role: col("role"),
       department: col("department", "dept"),
+      site: col("site"),
       username: col("username", "staffcode", "code")
     };
     if (positions.name < 0 || positions.email < 0) {
-      throw new Error("Required headers are name and email. Optional headers: role, department, username.");
+      throw new Error("Required headers are name and email. Optional headers: role, department, site, username.");
     }
     const emailSet = new Set();
     const usernameSet = new Set();
@@ -1334,14 +1366,18 @@ async function previewStaffImport() {
         email: value("email").toLowerCase(),
         role: (value("role") || "trainer").toLowerCase(),
         department: value("department") || STATE.user.department || "Customer Care",
+        site: value("site") || STATE.user.site || "",
         username: value("username"),
         error: ""
       };
       if (!user.name || user.name.length > 160) user.error = "Name is required (max 160 characters).";
       else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(user.email) || user.email.length > 254) user.error = "Valid email is required.";
-      else if (!["trainer", "site_manager", "admin"].includes(user.role)) user.error = "Role must be trainer, site_manager, or admin.";
+      else if (!["trainer", "site_manager", "co_admin", "hr"].includes(user.role)) {
+        user.error = "Role must be trainer, site_manager, co_admin, or hr.";
+      }
       else if (!["Customer Care", "Universal", "ALL"].includes(user.department) ||
           (user.role === "trainer" && user.department === "ALL")) user.error = "Invalid department for this role.";
+      else if (["trainer", "site_manager"].includes(user.role) && !user.site) user.error = "A site is required for this role.";
       else if (!canManageRoleFrontend(user.role)) user.error = `Your role cannot create ${user.role} accounts.`;
       else if (emailSet.has(user.email)) user.error = "Email is duplicated in this file.";
       else if (user.username && usernameSet.has(user.username.toLowerCase())) user.error = "Username is duplicated in this file.";
@@ -1354,7 +1390,7 @@ async function previewStaffImport() {
 
     for (const user of STAFF_IMPORT_ROWS) {
       const row = document.createElement("tr");
-      for (const value of [user.row, user.name, user.email, user.role, user.department, user.username || "—", user.error || "Ready"]) {
+      for (const value of [user.row, user.name, user.email, user.role, user.department, user.site || "—", user.username || "—", user.error || "Ready"]) {
         const cell = document.createElement("td");
         cell.textContent = String(value);
         row.append(cell);
@@ -1511,8 +1547,8 @@ async function saveBulkStaff() {
   if (!STAFF_IMPORT_ROWS.length || STAFF_IMPORT_ROWS.some(user => user.error)) return;
   try {
     await apiRequest("save-staff-bulk", {
-      users: STAFF_IMPORT_ROWS.map(({ name, email, role, department, username }) =>
-        ({ name, email, role, department, username }))
+      users: STAFF_IMPORT_ROWS.map(({ name, email, role, department, site, username }) =>
+        ({ name, email, role, department, site, username }))
     });
     STAFF_IMPORT_ROWS = [];
     $("staffImportFile").value = "";
@@ -1716,6 +1752,34 @@ async function createRoom() {
     showToast("Room created. Copy its invite link from the table below.");
   } catch (error) {
     showError(error);
+  }
+}
+
+async function createHrInterviewRoom() {
+  if (STATE.user.read_only) return showError("Your account is read-only. Contact the main admin.");
+  const button = $("createHrRoomBtn");
+  button.disabled = true;
+  $("hrRoomResult").classList.add("hidden");
+  try {
+    const reference = $("hrRoomName").value.trim();
+    if (!reference) throw new Error("Interview reference is required.");
+    const code = $("hrRoomCode").value.trim().toUpperCase();
+    if (code && !/^RM-[A-Z0-9]{6,12}$/.test(code)) {
+      throw new Error("Custom room codes look like RM- followed by 6 to 12 letters or digits.");
+    }
+    const result = await apiRequest("create-room", {
+      room_type: "interview",
+      room_code: code || undefined,
+      team_name: reference
+    });
+    $("hrRoomName").value = "";
+    $("hrRoomCode").value = "";
+    $("hrRoomCodeValue").textContent = result.room_code;
+    $("hrRoomResult").classList.remove("hidden");
+  } catch (error) {
+    showError(error);
+  } finally {
+    button.disabled = Boolean(STATE.user.read_only);
   }
 }
 

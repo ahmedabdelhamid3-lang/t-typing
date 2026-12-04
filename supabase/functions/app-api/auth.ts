@@ -3,7 +3,7 @@
 
 export const LOGIN_MODES = ["workspace", "password", "both"] as const;
 export type LoginMode = typeof LOGIN_MODES[number];
-export const STAFF_ROLES = ["admin", "site_manager", "trainer"] as const;
+export const STAFF_ROLES = ["admin", "co_admin", "site_manager", "trainer", "hr"] as const;
 export const SCOPES = ["site", "all"] as const;
 
 export const PBKDF2_ITERATIONS = 100000;
@@ -290,16 +290,33 @@ export type Decision = { ok: true } | { ok: false; reason: string };
 const sameSite = (a?: string | null, b?: string | null) =>
   Boolean(a && b && a.trim().toLowerCase() === b.trim().toLowerCase());
 
+export function isElevatedRole(role: unknown): boolean {
+  return role === "admin" || role === "co_admin" || role === "site_manager";
+}
+
+export function canCreateRoomType(role: unknown, roomType: unknown, systemAdmin = false): boolean {
+  if (systemAdmin) return true;
+  if (roomType === "training") return role === "admin" || role === "co_admin" || role === "site_manager" || role === "trainer";
+  if (roomType === "interview") return role === "admin" || role === "co_admin" || role === "hr";
+  return false;
+}
+
+export function canPermanentlyDelete(role: unknown, systemAdmin = false): boolean {
+  return systemAdmin || (role !== "admin" && role !== "co_admin");
+}
+
 /**
  * Who may create, edit, deactivate or delete a staff account.
- * - Anything involving the admin role (target or requested role) or the "all" scope needs the main (full) admin.
- * - Admins manage Site Managers and Trainers in every site.
+ * - Admin/Co-admin accounts and the "all" scope are reserved for the main Admin.
+ * - Admins and Co-admins manage non-admin roles in every site.
  * - Site Managers manage Trainers inside their own site only and can never promote anyone or change their own record.
  */
 export function canManageUser(actor: Actor, target: TargetUser | null, change: Change = {}): Decision {
   if (actor.system_admin) return { ok: true };
-  const touchesAdmin = target?.role === "admin" || change.role === "admin";
-  if (touchesAdmin) return { ok: false, reason: "Only the main admin can create, edit or delete Admin accounts." };
+  const protectedRole = (role: string | undefined) => role === "admin" || role === "co_admin";
+  if (protectedRole(target?.role) || protectedRole(change.role)) {
+    return { ok: false, reason: "Only the main Admin can create, edit, or delete Admin and Co-admin accounts." };
+  }
   if (change.scope === "all") return { ok: false, reason: "Only the main admin can grant all-site scope." };
   const isSelf = Boolean(target?.staff_id && target.staff_id === actor.staff_id);
   if (isSelf && (change.role !== undefined || change.site !== undefined || change.scope !== undefined
@@ -307,8 +324,8 @@ export function canManageUser(actor: Actor, target: TargetUser | null, change: C
     return { ok: false, reason: "You cannot change your own role, site or permissions." };
   }
   const roleAfter = change.role ?? target?.role;
-  if (actor.role === "admin") {
-    return roleAfter === "site_manager" || roleAfter === "trainer"
+  if (actor.role === "admin" || actor.role === "co_admin") {
+    return roleAfter === "site_manager" || roleAfter === "trainer" || roleAfter === "hr"
       ? { ok: true } : { ok: false, reason: "Invalid role." };
   }
   if (actor.role === "site_manager") {

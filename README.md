@@ -13,7 +13,7 @@ supabase/functions/app-api/
   builtin_scenarios.ts  GENERATED from scenarios.js (node scripts/gen-scenarios.mjs)
 supabase-00-base-schema.sql  supabase-edge-api-migration.sql  supabase-role-time-migration.sql
 supabase-03-hardening.sql    supabase-05-platform-upgrade.sql
-supabase-04-null-plaintext-national-ids.sql
+supabase-04-null-plaintext-national-ids.sql  supabase-07-role-levels.sql
 tests/                  state-machine and parity tests (Node 22.18+ / 24, or Deno)
 ```
 
@@ -49,6 +49,7 @@ tests/                  state-machine and parity tests (Node 22.18+ / 24, or Den
 4. `supabase-03-hardening.sql`
 5. `supabase-05-platform-upgrade.sql`
 6. `supabase-06-staff-auth.sql`   (staff status/site/scope/title/login mode, lower-cased e-mails, private `staff_credentials`)
+7. `supabase-07-role-levels.sql` (Co-admin/HR roles and isolated interview room type; run before deploying the updated function)
 
 All are idempotent and wrapped in a transaction. The platform upgrade keeps RLS enabled, grants the new table/function
 to `service_role` only, preserves anonymized score rows when a trainee is deleted, and leaves assigned rooms intact when a staff member
@@ -113,8 +114,7 @@ does storage, HTTP, rate limiting and mail.
   30 minutes, is consumed on success, on expiry and after 5 wrong guesses, and a newer code replaces the older one. A weak new password does not consume it.
 * **Sessions**: HMAC-signed with `APP_SESSION_SECRET`, 8 hours, and re-checked on every request against the live staff row (must be Active)
   and `credential_version` (a password change or reset ends older sessions).
-* **Authorisation** (`canManageUser`): anything involving the `admin` role or all-site scope needs the main admin; Admins manage Site Managers and
-  Trainers in every site; Site Managers manage Trainers of their own site only, cannot move users to another site, promote anyone, or change their own role, site or permissions.
+* **Authorisation** (`canManageUser`): the main admin manages everyone; Co-admins manage non-admin roles but cannot manage admin accounts or permanently delete records; Site Managers manage Trainers of their own site only.
 * **Reset links**: the client reads `?reset=` only through `TextUtil.safeResetCode` (letters and digits only), assigns it with `.value`, and removes it
   from the address bar. Nothing from the query string is placed into inline script or `innerHTML`; the app has no server-side templates.
 
@@ -137,11 +137,12 @@ Trainers who sign in are upgraded automatically, but do the rest in one go: as t
 
 ## Roles
 
-* **Main admin** (`ADMIN_STAFF_CODE` holder): manages everyone.
-* **Admin** (DB account): manages Site Managers and Trainers, not other Admins.
-* **Site Manager**: manages Trainers. Both see all rooms, trainees, results, and the client-only **Test View (QA)** tab.
-* **Trainer**: own rooms and trainees only; may configure their room timers/daily tests, edit contacts, and
-  deactivate/restrict/delete trainees in their rooms.
+* **Admin** (`ADMIN_STAFF_CODE` holder): full access, including admin accounts, security maintenance, and permanent deletion.
+* **Co-admin**: broad app and all-site training data access; can manage other non-admin staff but cannot manage Admin/Co-admin accounts or permanently delete records.
+* **Site Manager** (legacy role): retains its existing all-site dashboard and trainer-management access.
+* **Trainer**: creates training rooms and sees their own rooms, trainees, and results; can configure their rooms and manage their team. No staff management or scenario-bank access.
+* **HR**: can create interview room references only. Interview rooms are excluded from training room lookups, trainees, and result views; interviewees do not sign in or track progress in this app.
+* **Trainee**: can see their own daily score and history.
   Trainers and trainees have no Test View and the server rejects staff on every session action.
 * **Deactivate** = cannot sign in. **Restrict** = trainees can sign in and read results but cannot start sessions;
   restricted staff are read-only.
@@ -156,12 +157,12 @@ deno check supabase/functions/app-api/index.ts   # if Deno is installed
 
 ## Release checklist
 
-1. Supabase SQL Editor: run `supabase-05-platform-upgrade.sql` after the existing schema, edge API, role/time, and
-   hardening migrations; confirm it completes before deploying the function.
+1. Supabase SQL Editor: run `supabase-07-role-levels.sql` after migration 06; confirm it completes before deploying the updated function.
 2. Deploy `supabase/functions/app-api` to project `opkngksoguwkliwtmztt`; keep `SUPABASE_SERVICE_ROLE_KEY` and all
    secrets out of `config.js`.
 3. Publish the root frontend files (`index.html`, `styles.css`, `app.js`, and supporting scripts) from GitHub branch
    `main` at `/ (root)`.
-4. QA: try single and bulk staff creation, legacy and username/email staff sign-in, a room invite, configured daily
-   rules, one timed-out turn followed by successful later turns, trainee deletion/history retention, staff deletion and
-   room unassignment, Arabic typing, and restricted-account behavior.
+4. QA: verify each role's tabs and API permissions, that HR-created interview room codes are rejected by trainee room lookup,
+   and that interview rooms never appear in training bootstrap results. Then try single/bulk staff creation, a room invite,
+   configured daily rules, a timed-out turn followed by successful later turns, deletion/history retention, Arabic typing,
+   and restricted-account behavior.

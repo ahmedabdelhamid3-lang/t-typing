@@ -1,10 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  MAX_RESET_ATTEMPTS, RESET_TTL_MS, actionAllowedForSession, afterFailedReset, canManageUser, changePassword,
-  consumeResetCode, emptyCredentials, escapeHtmlAttr, isActiveStaff, issueInitialPassword, issueResetCode,
-  loginMethodAllowed, normalizeEmail, normalizeLoginMode, passwordLogin, safeResetCodeFromQuery,
-  sanitizeProfileUpdate, sessionStillValid, signToken, verifyPassword, verifyToken, workspaceEmailFromTokenInfo
+  MAX_RESET_ATTEMPTS, RESET_TTL_MS, actionAllowedForSession, afterFailedReset, canCreateRoomType, canManageUser,
+  canPermanentlyDelete, changePassword, consumeResetCode, emptyCredentials, escapeHtmlAttr, isActiveStaff,
+  issueInitialPassword, issueResetCode, loginMethodAllowed, normalizeEmail, normalizeLoginMode, passwordLogin,
+  safeResetCodeFromQuery, sanitizeProfileUpdate, sessionStillValid, signToken, verifyPassword, verifyToken,
+  workspaceEmailFromTokenInfo
 } from "../supabase/functions/app-api/auth.ts";
 
 const SECRET = "x".repeat(40);
@@ -212,6 +213,30 @@ test("authorisation: site managers are limited to trainers in their own site and
   assert.equal(canManageUser({ staff_id: "T1", role: "trainer", site: "Cairo" }, { staff_id: "T3", role: "trainer", site: "Cairo" }).ok, false);
   // An admin cannot change their own role or permissions either.
   assert.equal(canManageUser({ staff_id: "A1", role: "admin", site: "Cairo" }, { staff_id: "A1", role: "admin" }, { role: "trainer" }).ok, false);
+});
+
+test("role permissions: co-admins manage non-admin staff but cannot manage admin accounts or delete", () => {
+  const coAdmin = { staff_id: "C1", role: "co_admin", site: null };
+  for (const role of ["trainer", "site_manager", "hr"]) {
+    assert.ok(canManageUser(coAdmin, null, { role }).ok, `co-admin can create ${role}`);
+  }
+  assert.equal(canManageUser(coAdmin, null, { role: "co_admin" }).ok, false);
+  assert.equal(canManageUser(coAdmin, { staff_id: "A1", role: "admin" }).ok, false);
+  assert.equal(canManageUser(coAdmin, null, { role: "trainer", scope: "all" }).ok, false);
+  assert.equal(canPermanentlyDelete("co_admin"), false);
+  assert.equal(canPermanentlyDelete("admin"), false);
+  assert.equal(canPermanentlyDelete("co_admin", true), true);
+});
+
+test("role permissions: HR creates interview rooms only; trainers create training rooms only", () => {
+  assert.equal(canCreateRoomType("hr", "interview"), true);
+  assert.equal(canCreateRoomType("hr", "training"), false);
+  assert.equal(canCreateRoomType("trainer", "training"), true);
+  assert.equal(canCreateRoomType("trainer", "interview"), false);
+  assert.equal(canCreateRoomType("co_admin", "training"), true);
+  assert.equal(canCreateRoomType("co_admin", "interview"), true);
+  assert.equal(canCreateRoomType("anything", "interview", true), true);
+  assert.equal(canCreateRoomType("anything", "other"), false);
 });
 
 test("reset codes from the URL are rendered only as escaped attribute values", () => {

@@ -163,7 +163,9 @@ export function dailySummary(rows: Record<string, any>[], today: string) {
 /** Who may create/edit/deactivate a staff account. */
 export function canManageStaffRole(actor: { system_admin: boolean; role: string }, targetRole: string): boolean {
   if (actor.system_admin) return true;
-  if (actor.role === "admin") return targetRole === "trainer" || targetRole === "site_manager";
+  if (actor.role === "admin" || actor.role === "co_admin") {
+    return !["admin", "co_admin"].includes(targetRole);
+  }
   if (actor.role === "site_manager") return targetRole === "trainer";
   return false;
 }
