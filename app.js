@@ -31,6 +31,7 @@ let STATUS_VIEW = { key: "sim.choose", vars: {} };
 let EDIT_HANDLER = null;
 let TOAST_TIMER = null;
 let STAFF_IMPORT_ROWS = [];
+let STAFF_SEARCH = "";
 
 window.addEventListener("DOMContentLoaded", async () => {
   localStorage.removeItem("tlb_trainee_nid");
@@ -93,6 +94,12 @@ function wireEvents() {
   $("scDeptFilter").addEventListener("change", renderScoresTables);
   $("exportCsvBtn").addEventListener("click", exportScoresCsv);
   $("saveStaffBtn").addEventListener("click", saveStaff);
+  $("showStaffFormBtn").addEventListener("click", openNewStaffForm);
+  $("cancelStaffFormBtn").addEventListener("click", closeStaffForm);
+  $("staffSearch").addEventListener("input", event => {
+    STAFF_SEARCH = event.target.value.trim();
+    renderStaffTable();
+  });
   $("staffImportFile").addEventListener("change", previewStaffImport);
   $("saveBulkStaffBtn").addEventListener("click", saveBulkStaff);
   $("clearStaffBtn").addEventListener("click", clearStaffForm);
@@ -1109,13 +1116,35 @@ function statusBadges(account) {
 function renderStaffTable() {
   const body = $("tblStaff");
   body.replaceChildren();
-  for (const member of STATE.staff) {
+  const staff = STATE.staff || [];
+  const query = STAFF_SEARCH.toLocaleLowerCase();
+  const filtered = query ? staff.filter(member => [
+    member.name, member.login_email, roleLabel(member.role), member.department,
+    member.site, member.title, member.user_number
+  ].some(value => String(value ?? "").toLocaleLowerCase().includes(query))) : staff;
+  $("staffCount").textContent = query
+    ? `${filtered.length} of ${staff.length} staff members`
+    : `${staff.length} ${staff.length === 1 ? "staff member" : "staff members"}`;
+  if (!filtered.length) {
     const row = document.createElement("tr");
-    row.innerHTML = `<td><span class="code-pill">#${escapeHtml(member.user_number)}</span></td>
-      <td>${escapeHtml(member.name)}</td><td>${escapeHtml(roleLabel(member.role))}</td>
+    row.innerHTML = `<td class="staff-empty" colspan="6">${query
+      ? "No staff match your search. Try another name, email, role, or site."
+      : "No staff accounts yet. Add a staff member to get started."}</td>`;
+    body.append(row);
+    return;
+  }
+  for (const member of filtered) {
+    const name = member.name || "Unnamed staff member";
+    const initial = name.trim().charAt(0).toUpperCase() || "?";
+    const row = document.createElement("tr");
+    row.innerHTML = `<td><div class="staff-person">
+        <span class="staff-person-avatar" aria-hidden="true">${escapeHtml(initial)}</span>
+        <span class="staff-person-copy"><b>${escapeHtml(name)}</b><small>User #${escapeHtml(member.user_number)}</small></span>
+      </div></td>
+      <td><span class="staff-role">${escapeHtml(roleLabel(member.role))}</span></td>
       <td>${departmentBadge(member.department)}</td><td>${escapeHtml(member.login_email || "—")}</td>
-      <td>${statusBadges(member)}</td><td class="button-row"></td>`;
-    const actions = row.cells[6];
+      <td><div class="staff-access">${statusBadges(member)}</div></td><td class="button-row staff-actions"></td>`;
+    const actions = row.cells[5];
     if (canManageRoleFrontend(member.role)) {
       actions.append(
         makeActionButton("Edit", "btn btn-outline btn-sm", () => editStaff(member.staff_id)),
@@ -1178,7 +1207,10 @@ function editStaff(staffId) {
   $("stLoginMode").value = member.login_mode || "both";
   $("stUserNumber").value = member.user_number || "";
   $("stNumberWrap").classList.remove("hidden");
-  $("stName").scrollIntoView({ behavior: "smooth", block: "center" });
+  setStaffFormMode(true);
+  setStaffFormOpen(true);
+  $("staffFormCard").scrollIntoView({ behavior: "smooth", block: "start" });
+  $("stName").focus({ preventScroll: true });
 }
 
 function clearStaffForm() {
@@ -1193,6 +1225,36 @@ function clearStaffForm() {
   $("stLoginMode").value = "both";
   $("stUserNumber").value = "";
   $("stNumberWrap").classList.add("hidden");
+  setStaffFormMode(false);
+}
+
+function setStaffFormMode(editing) {
+  $("staffFormTitle").textContent = editing ? "Edit staff member" : "Add staff member";
+  $("staffFormDescription").textContent = editing
+    ? "Update this staff member’s profile and sign-in access."
+    : "Enter the staff member’s details and choose their access level.";
+  $("saveStaffBtn").textContent = editing ? "Save changes" : "Add staff member";
+}
+
+function setStaffFormOpen(open) {
+  $("staffFormCard").classList.toggle("hidden", !open);
+  $("showStaffFormBtn").setAttribute("aria-expanded", String(open));
+}
+
+function openNewStaffForm() {
+  if (!$("staffFormCard").classList.contains("hidden")) {
+    showToast("Save or cancel the open staff form before starting another.");
+    return;
+  }
+  clearStaffForm();
+  setStaffFormOpen(true);
+  $("staffFormCard").scrollIntoView({ behavior: "smooth", block: "start" });
+  $("stName").focus({ preventScroll: true });
+}
+
+function closeStaffForm() {
+  clearStaffForm();
+  setStaffFormOpen(false);
 }
 
 function generateStaffCode() {
@@ -1205,6 +1267,7 @@ async function saveStaff() {
   if (!isPrivilegedRoleFrontend(STATE.user.role)) return showError("Only admins and site managers can manage staff.");
   try {
     const staffId = $("stId").value;
+    const isUpdate = Boolean(staffId);
     const current = STATE.staff.find(item => item.staff_id === staffId);
     const payload = {
       name: $("stName").value.trim(),
@@ -1226,8 +1289,9 @@ async function saveStaff() {
       await apiRequest("update-user-status", { user_type: "staff", target_id: staffId, user_number: Number(assignedNumber) });
     }
     clearStaffForm();
+    setStaffFormOpen(false);
     await reloadState();
-    showToast("Staff account saved.");
+    showToast(isUpdate ? "Staff member updated." : "Staff member added.");
   } catch (error) {
     showError(error);
   }

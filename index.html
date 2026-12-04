@@ -326,11 +326,41 @@
     </div>
 
     <!-- TAB: STAFF MANAGEMENT -->
-    <div id="viewStaff" class="view-sec hidden">
-      <div class="card">
-        <h3 class="tight">Manage Staff &amp; Roles</h3>
+    <div id="viewStaff" class="view-sec hidden staff-management">
+      <header class="staff-page-header">
+        <div class="staff-page-title">
+          <span class="staff-title-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" focusable="false"><path d="M16 11a4 4 0 1 0-3.87-5A4 4 0 0 0 16 11ZM8 11a3.5 3.5 0 1 0-3.4-4.3A3.5 3.5 0 0 0 8 11Zm8 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4ZM8 13c-.4 0-.88.03-1.42.1C4.55 13.42 1 14.56 1 17v2h5v-2c0-1.7.9-3.02 2.4-3.98L8 13Z"/></svg>
+          </span>
+          <div>
+            <h2>Staff management</h2>
+            <p>Manage staff profiles, roles, and sign-in access.</p>
+          </div>
+        </div>
+        <button class="btn staff-add-btn" id="showStaffFormBtn" type="button" aria-expanded="false" aria-controls="staffFormCard">
+          <span class="staff-add-mark" aria-hidden="true">+</span>
+          Add staff member
+        </button>
+      </header>
+
+      <div id="initialPwBox" class="invite-banner hidden staff-password-banner" role="status">
+        <div>
+          <strong>Temporary password for <span id="initialPwFor"></span></strong>
+          <p>Shown once. Share it privately; it works for one sign-in and the user must then choose a new password.</p>
+          <code id="initialPwValue" class="code-pill"></code>
+        </div>
+        <button class="btn btn-outline btn-sm" type="button" id="initialPwDismiss">Hide</button>
+      </div>
+
+      <section id="staffFormCard" class="card staff-editor hidden" aria-labelledby="staffFormTitle">
+        <div class="staff-panel-heading">
+          <div>
+            <h3 class="tight" id="staffFormTitle">Add staff member</h3>
+            <p class="hint" id="staffFormDescription">Enter the staff member’s details and choose their access level.</p>
+          </div>
+        </div>
         <input type="hidden" id="stId">
-        <div class="form-grid">
+        <div class="form-grid staff-form-grid">
           <div><label for="stName">Name *</label><input type="text" id="stName" placeholder="e.g. Nourhan Saeed"></div>
           <div><label for="stRole">Role</label><select id="stRole"><option value="trainer">Trainer</option></select></div>
           <div><label for="stDept">Department</label><select id="stDept"><option value="Customer Care">Customer Care</option><option value="Universal">Universal</option><option value="ALL">ALL</option></select></div>
@@ -353,41 +383,53 @@
             </select>
           </div>
         </div>
-        <div id="initialPwBox" class="invite-banner hidden" role="status">
-          <strong>Temporary password for <span id="initialPwFor"></span></strong>
-          <p>Shown once. Share it privately; it works for one sign-in and the user must then choose a new password.</p>
-          <code id="initialPwValue" class="code-pill"></code>
-          <button class="btn btn-outline btn-sm" type="button" id="initialPwDismiss">Hide</button>
-        </div>
         <div id="stNumberWrap" class="hidden"><label for="stUserNumber">User Number (existing user only)</label><input type="number" id="stUserNumber" min="1" step="1"></div>
-        <button class="btn" type="button" id="saveStaffBtn">Save User</button>
-        <button class="btn btn-outline" type="button" id="clearStaffBtn">Clear Form</button>
-      </div>
-
-      <div class="card">
-        <h3 class="tight">Import Staff from Excel or CSV</h3>
-        <p class="hint">Supported columns: name, email, role, department, username (optional). Review and validate the preview before importing.</p>
-        <label for="staffImportFile">.xlsx or .csv file</label>
-        <input type="file" id="staffImportFile" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
-        <div id="staffImportMessage" class="hint" role="status"></div>
-        <div id="staffImportPreview" class="table-wrap hidden">
-          <table>
-            <thead><tr><th>Row</th><th>Name</th><th>Email</th><th>Role</th><th>Department</th><th>Username</th><th>Validation</th></tr></thead>
-            <tbody id="staffImportBody"></tbody>
-          </table>
+        <div class="staff-form-actions">
+          <button class="btn" type="button" id="saveStaffBtn">Add staff member</button>
+          <button class="btn btn-outline" type="button" id="clearStaffBtn">Clear Form</button>
+          <button class="btn btn-outline" type="button" id="cancelStaffFormBtn">Cancel</button>
         </div>
-        <button class="btn" type="button" id="saveBulkStaffBtn" disabled>Import Valid Users</button>
-      </div>
+      </section>
 
-      <div class="card">
-        <h3 class="tight">Managed Staff Directory</h3>
-        <div class="table-wrap">
+      <details class="staff-import">
+        <summary>
+          <span><strong>Import staff</strong><small>Upload an Excel or CSV file to add multiple users.</small></span>
+          <span class="staff-import-mark" aria-hidden="true">+</span>
+        </summary>
+        <div class="staff-import-body">
+          <p class="hint">Supported columns: name, email, role, department, username (optional). Review and validate the preview before importing.</p>
+          <label for="staffImportFile">Excel or CSV file</label>
+          <input type="file" id="staffImportFile" accept=".xlsx,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet">
+          <div id="staffImportMessage" class="hint" role="status"></div>
+          <div id="staffImportPreview" class="table-wrap hidden">
+            <table>
+              <thead><tr><th>Row</th><th>Name</th><th>Email</th><th>Role</th><th>Department</th><th>Username</th><th>Validation</th></tr></thead>
+              <tbody id="staffImportBody"></tbody>
+            </table>
+          </div>
+          <button class="btn" type="button" id="saveBulkStaffBtn" disabled>Import valid users</button>
+        </div>
+      </details>
+
+      <section class="card staff-directory" aria-labelledby="staffDirectoryTitle">
+        <div class="staff-directory-heading">
+          <div>
+            <h3 class="tight" id="staffDirectoryTitle">Staff directory</h3>
+            <p id="staffCount" class="staff-count" aria-live="polite">Loading staff…</p>
+          </div>
+          <label class="staff-search">
+            <span class="sr-only">Search staff</span>
+            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M15.5 14h-.79l-.28-.27A6.5 6.5 0 1 0 14 15.5l.27.28v.79l5 4.99L20.49 20l-4.99-5Zm-5 0A4.5 4.5 0 1 1 10.5 5a4.5 4.5 0 0 1 0 9Z"/></svg>
+            <input id="staffSearch" type="search" autocomplete="off" placeholder="Search name, email, role, or site">
+          </label>
+        </div>
+        <div class="table-wrap staff-table-wrap">
           <table>
-            <thead><tr><th>User # / ID</th><th>Name</th><th>Role</th><th>Department</th><th>Email</th><th>Account</th><th>Actions</th></tr></thead>
+            <thead><tr><th>User</th><th>Role</th><th>Department</th><th>Email</th><th>Access</th><th>Actions</th></tr></thead>
             <tbody id="tblStaff"></tbody>
           </table>
         </div>
-      </div>
+      </section>
 
       <div id="migrateCard" class="card hidden">
         <h3 class="tight">Hash legacy National IDs (main admin)</h3>
