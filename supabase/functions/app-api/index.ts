@@ -250,6 +250,13 @@ async function saveCredentials(db: SupabaseClient, staffId: string, creds: Crede
   await checked(db.from("staff_credentials").upsert(row, { onConflict: "staff_id" }));
 }
 
+// The seeded System Admin account (STF_01) is the main admin whichever way it signs in (admin code, password or Workspace).
+// It still must be an Active role=admin row, so demoting or deactivating it removes the privilege.
+const MAIN_ADMIN_STAFF_ID = "STF_01";
+function isDesignatedMainAdmin(staff: any): boolean {
+  return staff?.staff_id === MAIN_ADMIN_STAFF_ID && staff?.role === "admin" && staff?.active !== false;
+}
+
 function actorOf(user: any, systemAdmin: boolean): Actor {
   return { staff_id: String(user.staff_id), role: String(user.role), site: user.site ?? null, system_admin: systemAdmin };
 }
@@ -438,7 +445,7 @@ async function loadState(db: SupabaseClient, claims: Record<string, unknown>) {
   const staff = claims.system_admin === true
     ? { staff_id: "system-admin", user_number: null, name: "System Admin", role: "admin", department: "ALL", active: true, access_restricted: false }
     : await staffById(db, String(claims.staff_id));
-  const isPrimaryAdmin = claims.system_admin === true;
+  const isPrimaryAdmin = claims.system_admin === true || isDesignatedMainAdmin(staff);
   const staffUser = {
     staff_id: staff.staff_id, name: staff.name, role: staff.role,
     user_number: staff.user_number, is_primary_admin: isPrimaryAdmin,
@@ -790,7 +797,7 @@ async function handleAction(request: Request, body: Record<string, unknown>) {
   if (action === "reset-password") return await handleResetPassword(adminDb, body, request);
 
   const { claims, user } = await authorize(adminDb, request);
-  const isSystemAdmin = claims.system_admin === true;
+  const isSystemAdmin = claims.system_admin === true || isDesignatedMainAdmin(user);
   // A first-login session may only set a new password.
   if (!actionAllowedForSession(claims, action)) fail(403, "Set a new password before continuing.");
   if (action === "change-password") return await handleChangePassword(adminDb, claims, user, body);

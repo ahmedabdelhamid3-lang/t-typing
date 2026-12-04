@@ -507,7 +507,8 @@ function canManageRoleFrontend(targetRole) {
 
 function roleLabel(role) {
   if (role === "site_manager") return "Site Manager (Super)";
-  if (role === "admin" || role === "co_admin") return "Co-admin";
+  if (role === "admin") return "Admin";
+  if (role === "co_admin") return "Co-admin";
   if (role === "trainer") return "Trainer";
   if (role === "hr") return "HR";
   return String(role || "").toUpperCase();
@@ -1225,7 +1226,7 @@ function editStaff(staffId) {
   if (!member) return;
   $("stId").value = member.staff_id;
   $("stName").value = member.name;
-  const role = member.role === "admin" ? "co_admin" : member.role;
+  const role = member.role;
   if (![...$("stRole").options].some(option => option.value === role)) {
     $("stRole").append(new Option(roleLabel(role), role));
   }
